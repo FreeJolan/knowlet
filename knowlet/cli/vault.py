@@ -556,7 +556,7 @@ def vault_import(
 
     from knowlet.core.portability import (
         detect_archive_mode,
-        merge_directory,
+        merge_into_vault,
         restore_archive,
     )
 
@@ -614,14 +614,8 @@ def vault_import(
         err_console.print("[red]merge mode requires a .zip or a directory[/red]")
         raise typer.Exit(code=2)
 
-    existing_titles = _existing_titles(vault.root)
     try:
-        report = merge_directory(
-            source_dir=walk_root,
-            vault_root=vault.root,
-            existing_titles=existing_titles,
-            dry_run=dry_run,
-        )
+        report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=dry_run)
     finally:
         if tmpdir is not None:
             shutil_rmtree_safe(tmpdir)
@@ -636,21 +630,6 @@ def vault_import(
     )
     if not dry_run:
         console.print("[dim]· run `knowlet reindex` to surface the new notes in search[/dim]")
-
-
-def _existing_titles(vault_root: Path) -> list[str]:
-    """Cheap title scan over notes/ without instantiating the full
-    runtime — just enough for merge-time collision detection."""
-    out: list[str] = []
-    notes_dir = vault_root / "notes"
-    if not notes_dir.exists():
-        return out
-    for p in notes_dir.rglob("*.md"):
-        with suppress(Exception):
-            note = Note.from_file(p)
-            if note.title:
-                out.append(note.title)
-    return out
 
 
 def shutil_rmtree_safe(path: Path) -> None:

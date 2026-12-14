@@ -44,7 +44,7 @@ from typing import Literal
 from knowlet import __version__
 from knowlet.config import CONFIG_FILENAME, load_config, scrubbed_config_toml
 from knowlet.core.note import Note, _classify_frontmatter, is_safe_note_id, new_id
-from knowlet.core.vault import atomic_write_text
+from knowlet.core.vault import Vault, atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +358,45 @@ def restore_archive(
 # decide whether to TRUST the existing filename as the note id, or
 # synthesize a fresh one.
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$", re.IGNORECASE)
+
+
+def merge_into_vault(*, source_dir: Path, vault: Vault, dry_run: bool = False) -> ImportReport:
+    """Merge-import an unpacked archive or markdown folder into ``vault``.
+
+    The one entry point for ``knowlet vault import --mode merge`` and
+    the web import routes, so both skip ids the vault already has and
+    keep an export's ``notes/_templates/`` out of the live notes."""
+    titles, ids = _live_note_titles_and_ids(vault)
+    # A knowlet export wraps notes in ``notes/`` beside ``.knowlet/``.
+    # Walking from there makes ``_templates/`` top-level, so it is
+    # recognized and skipped.
+    walk = source_dir / "notes" if (source_dir / "notes").is_dir() else source_dir
+    return merge_directory(
+        source_dir=walk,
+        vault_root=vault.root,
+        existing_titles=titles,
+        existing_ids=ids,
+        dry_run=dry_run,
+    )
+
+
+def _live_note_titles_and_ids(vault: Vault) -> tuple[list[str], list[str]]:
+    """Titles + ids of live notes. ``iter_note_paths`` skips
+    ``.trash/``: a trashed note must not block restoring it from a
+    backup as a "duplicate id"."""
+    titles: list[str] = []
+    ids: list[str] = []
+    for p in vault.iter_note_paths():
+        try:
+            note = Note.from_file(p)
+        except Exception:  # unreadable file: nothing to collide with
+            logger.debug("import: skipping unreadable note %s", p, exc_info=True)
+            continue
+        if note.title:
+            titles.append(note.title)
+        if note.id:
+            ids.append(note.id)
+    return titles, ids
 
 
 def merge_directory(

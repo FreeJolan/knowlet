@@ -399,6 +399,41 @@ def test_merge_skips_id_collisions(tmp_path: Path) -> None:
     assert duplicate_id not in imported[0].name
 
 
+def test_cli_merge_of_own_export_adds_no_duplicates_or_templates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `vault export` → `vault import --mode merge` must behave like the
+    # web import: same-id notes skip, `notes/_templates/` stays out.
+    from typer.testing import CliRunner
+
+    from knowlet.cli.main import app
+
+    v = Vault(tmp_path / "v")
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    save_config(v.root, cfg)
+    monkeypatch.setenv("KNOWLET_VAULT", str(v.root))
+    for title in ("alpha", "beta"):
+        v.write_note(Note(id=new_id(), title=title, body=f"{title} body"))
+    tpl_dir = v.notes_dir / "_templates"
+    tpl_dir.mkdir()
+    tpl = Note(id=new_id(), title="daily", body="# {{date}}\n")
+    (tpl_dir / f"{tpl.id}.md").write_text(tpl.to_markdown(), encoding="utf-8")
+    archive = tmp_path / "x.zip"
+
+    runner = CliRunner()
+    r = runner.invoke(app, ["vault", "export", str(archive)])
+    assert r.exit_code == 0, r.output
+    r = runner.invoke(app, ["vault", "import", str(archive), "--mode", "merge"])
+    assert r.exit_code == 0, r.output
+
+    assert not (v.notes_dir / "imported").exists(), list((v.notes_dir / "imported").rglob("*"))
+    ids = [Note.from_file(p).id for p in v.iter_note_paths()]
+    assert len(ids) == len(set(ids)) == 3
+
+
 # ----------------------------------------------------- round-trip
 
 

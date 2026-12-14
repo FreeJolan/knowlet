@@ -7244,7 +7244,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         sibling-vault restore use ``knowlet vault import --mode
         restore`` on the CLI.
         """
-        from knowlet.core.portability import merge_directory
+        from knowlet.core.portability import merge_into_vault
 
         tmp_path = await _spool_import_upload(file)
         try:
@@ -7252,19 +7252,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         finally:
             tmp_path.unlink(missing_ok=True)
         try:
-            existing_titles = _existing_note_titles(vault.root)
-            existing_ids = _existing_note_ids(vault.root)
-            # A knowlet-format export wraps notes in a top-level
-            # ``notes/`` folder; merge from that subfolder if it
-            # exists so we don't try to import .knowlet/* etc.
-            walk_target = walk_root / "notes" if (walk_root / "notes").is_dir() else walk_root
-            report = merge_directory(
-                source_dir=walk_target,
-                vault_root=vault.root,
-                existing_titles=existing_titles,
-                existing_ids=existing_ids,
-                dry_run=True,
-            )
+            report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=True)
             return _import_report_to_json(report)
         finally:
             shutil_rmtree_safe(walk_root)
@@ -7278,7 +7266,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         ``imported/YYYY-MM-DD/`` of the current vault. ID collisions
         skip (the live note wins); title collisions get an
         ``(imported)`` suffix."""
-        from knowlet.core.portability import merge_directory
+        from knowlet.core.portability import merge_into_vault
 
         tmp_path = await _spool_import_upload(file)
         try:
@@ -7286,16 +7274,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         finally:
             tmp_path.unlink(missing_ok=True)
         try:
-            existing_titles = _existing_note_titles(vault.root)
-            existing_ids = _existing_note_ids(vault.root)
-            walk_target = walk_root / "notes" if (walk_root / "notes").is_dir() else walk_root
-            report = merge_directory(
-                source_dir=walk_target,
-                vault_root=vault.root,
-                existing_titles=existing_titles,
-                existing_ids=existing_ids,
-                dry_run=False,
-            )
+            report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=False)
         finally:
             shutil_rmtree_safe(walk_root)
 
@@ -7315,37 +7294,6 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             vault=runtime.vault,
         )
         return _import_report_to_json(report)
-
-    def _existing_note_titles(vault_root: Path) -> list[str]:
-        out: list[str] = []
-        notes_dir = vault_root / "notes"
-        if not notes_dir.exists():
-            return out
-        from knowlet.core.note import Note as _Note
-
-        for p in notes_dir.rglob("*.md"):
-            with suppress(Exception):
-                note = _Note.from_file(p)
-                if note.title:
-                    out.append(note.title)
-        return out
-
-    def _existing_note_ids(vault_root: Path) -> list[str]:
-        """All note ids currently in the vault. Used to skip
-        ID-collisions during import (so re-importing one's own
-        backup doesn't create duplicates)."""
-        out: list[str] = []
-        notes_dir = vault_root / "notes"
-        if not notes_dir.exists():
-            return out
-        from knowlet.core.note import Note as _Note
-
-        for p in notes_dir.rglob("*.md"):
-            with suppress(Exception):
-                note = _Note.from_file(p)
-                if note.id:
-                    out.append(note.id)
-        return out
 
     def shutil_rmtree_safe(p: Path) -> None:
         import shutil as _shutil

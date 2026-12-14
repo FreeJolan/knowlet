@@ -162,3 +162,22 @@ def test_import_skips_duplicate_ids_idempotently(tmp_path: Path) -> None:
     assert body["mode"] == "merge"
     assert body["notes_skipped"] >= 2
     assert body["notes_created"] == 0
+
+
+def test_import_restores_a_note_that_only_exists_in_trash(tmp_path: Path) -> None:
+    # Recovering an accidentally deleted note from a backup: the trashed
+    # copy is not a live note, so it must not count as a duplicate id.
+    client, v = _client(tmp_path)
+    note = Note(id=new_id(), title="lost", body="recover me")
+    path = v.write_note(note)
+    archive_bytes = client.get("/api/vault/export").content
+    v.trash_note(path)
+    r = client.post(
+        "/api/vault/import",
+        files={"file": ("backup.zip", archive_bytes, "application/zip")},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["notes_created"] == 1
+    got = client.get(f"/api/notes/{note.id}")
+    assert got.status_code == 200, got.text
+    assert got.json()["body"] == "recover me"
