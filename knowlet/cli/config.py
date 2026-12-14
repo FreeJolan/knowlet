@@ -6,6 +6,8 @@ import json
 from typing import Annotated, Any
 
 import typer
+from pydantic import ValidationError
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 
@@ -15,10 +17,17 @@ from knowlet.cli._common import (
     load_config_or_default,
     resolve_vault_or_die,
 )
-from knowlet.config import KnowletConfig, config_path, save_config
+from knowlet.config import KnowletConfig, TomlWriteError, config_path, save_config
 from knowlet.core.i18n import set_language, t
 
 app = typer.Typer(help="Configuration.", no_args_is_help=True)
+
+EMBEDDING_BACKENDS = ("sentence_transformers", "dummy")
+# Closed value sets the schema keeps as plain `str` (so a config synced
+# from a newer build still loads); `config set` refuses anything else.
+_FIELD_CHOICES: dict[str, tuple[str, ...]] = {"embedding.backend": EMBEDDING_BACKENDS}
+# `config set llm.temperature none` clears an optional field.
+_NULL_WORDS = {"", "none", "null"}
 
 
 def is_secret_field(field: str) -> bool:
@@ -86,7 +95,7 @@ def config_init() -> None:
     cfg.embedding.backend = Prompt.ask(
         t("config.embed.backend.prompt"),
         default=cfg.embedding.backend,
-        choices=["sentence_transformers", "dummy"],
+        choices=list(EMBEDDING_BACKENDS),
     )
     cfg.embedding.model = Prompt.ask(t("config.embed.model.prompt"), default=cfg.embedding.model)
 
@@ -138,34 +147,46 @@ def config_set(
         )
         raise typer.Exit(code=2)
     section_name, field = parts
-    section = getattr(cfg, section_name)
-    if not hasattr(section, field):
-        err_console.print(f"[red]unknown field: {section_name}.{field}[/red]")
+    field_info = type(getattr(cfg, section_name)).model_fields.get(field)
+    if field_info is None:
+        err_console.print(f"[red]unknown field: {escape(section_name)}.{escape(field)}[/red]")
         raise typer.Exit(code=2)
 
-    field_type = type(getattr(section, field))
+    # Coerce against the declared field type by validating the whole
+    # config: a value that doesn't fit (`0,7` for a float) would otherwise
+    # be saved as a string and break every later config load — on this
+    # device and, via the synced snapshot, on the others.
+    raw: object = value
+    if field_info.default is None and value.strip().lower() in _NULL_WORDS:
+        raw = None  # optional field: back to "provider default"
+    data = cfg.model_dump()
+    data[section_name][field] = raw
     try:
-        coerced: object
-        if field_type is bool:
-            coerced = value.lower() in {"1", "true", "yes", "y", "on"}
-        elif field_type is int:
-            coerced = int(value)
-        elif field_type is float:
-            coerced = float(value)
-        else:
-            coerced = value
-    except ValueError as exc:
+        new_cfg = KnowletConfig.model_validate(data)
+    except ValidationError as exc:
+        problem = exc.errors()[0]["msg"] if exc.errors() else str(exc)
         err_console.print(
-            f"[red]value {value!r} not convertible to {field_type.__name__}: {exc}[/red]"
+            f"[red]invalid value for {escape(key)}: {escape(repr(value))} — {escape(problem)}[/red]"
         )
         raise typer.Exit(code=2) from exc
+    coerced = getattr(getattr(new_cfg, section_name), field)
+    choices = _FIELD_CHOICES.get(key)
+    if choices is not None and coerced not in choices:
+        err_console.print(
+            f"[red]invalid value for {escape(key)}: {escape(repr(value))} — "
+            f"expected one of {escape(', '.join(choices))}[/red]"
+        )
+        raise typer.Exit(code=2)
 
-    setattr(section, field, coerced)
-    save_config(vault.root, cfg)
+    try:
+        save_config(vault.root, new_cfg)
+    except TomlWriteError as exc:
+        err_console.print(f"[red]invalid value for {escape(key)}: {escape(str(exc))}[/red]")
+        raise typer.Exit(code=2) from exc
     if section_name == "general" and field == "language":
         set_language(str(coerced))
     shown = mask_secret(str(coerced)) if is_secret_field(field) else coerced
-    console.print(f"[green]✓[/green] {key} = {shown}")
+    console.print(f"[green]✓[/green] {escape(key)} = {escape(str(shown))}")
 
 
 @app.command("show")
