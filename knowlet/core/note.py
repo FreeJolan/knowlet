@@ -42,6 +42,8 @@ import frontmatter
 import yaml
 from ulid import ULID
 
+from knowlet.config import VAULT_MARKER_DIR
+
 # Phase 2 E Slice 4.C — Note frontmatter v2 status (ADR-0023 §7).
 # `active`        — default; the note is live and current.
 # `stub`          — auto-detectable as undercooked (e.g. body < 100
@@ -296,8 +298,16 @@ class Note:
             # Auto-fill / corrupted path. Synthesize the canonical
             # fields from whatever signals we have: filename (ULID
             # if it looks like one), first heading, file mtime/ctime.
+            if path is None:
+                synthesized_id = new_id()
+            elif fm_status == "corrupted":
+                # Never persisted (no auto-repair), so it must come out
+                # the same on every read or each reindex re-adds the note.
+                synthesized_id = _stable_id_from_path(path)
+            else:
+                synthesized_id = _id_from_filename(path)
             return cls(
-                id=_id_from_filename(path) if path else new_id(),
+                id=synthesized_id,
                 title=_first_heading(body) or (path.stem if path else "Untitled"),
                 body=body,
                 tags=[],
@@ -614,6 +624,23 @@ def _id_from_filename(path: Path) -> str:
     if _ULID_PATTERN.match(stem):
         return stem
     return new_id()
+
+
+def _stable_id_from_path(path: Path) -> str:
+    """Like ``_id_from_filename``, but a non-ULID filename maps to an id
+    derived from the file's path relative to its vault (the nearest
+    ancestor holding ``.knowlet/``; the absolute path outside a vault).
+    ULID-shaped, so it passes every id check a real ULID does."""
+    if _ULID_PATTERN.match(path.stem):
+        return path.stem
+    resolved = path.resolve()
+    key = resolved.as_posix()
+    for parent in resolved.parents:
+        if (parent / VAULT_MARKER_DIR).is_dir():
+            key = resolved.relative_to(parent).as_posix()
+            break
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    return str(ULID.from_bytes(digest[:16]))
 
 
 def _first_heading(body: str) -> str | None:

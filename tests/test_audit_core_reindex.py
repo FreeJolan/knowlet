@@ -1,7 +1,8 @@
 """Regression tests for the 2026-12 core vault / reindex audit findings.
 
 Each test fails against the pre-fix code: the startup reindex
-rewriting id-less notes wholesale without a backup (CORE-5).
+rewriting id-less notes wholesale without a backup (CORE-5) and
+corrupted notes being deleted + re-added on every reindex (CORE-6).
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from pathlib import Path
 from knowlet.chat.bootstrap import bootstrap_chat
 from knowlet.config import KnowletConfig, save_config
 from knowlet.core.backups import BackupStore
+from knowlet.core.embedding import DummyBackend
+from knowlet.core.index import Index, reindex_vault
 from knowlet.core.note import Note
 from knowlet.core.vault import Vault
 
@@ -123,6 +126,46 @@ def test_materializing_frontmatter_keeps_file_mtime_as_updated_at(tmp_path: Path
     assert note.title == "Plain heading"
     assert note.updated_at == _OLD_ISO
     assert Note.from_file(p).updated_at == _OLD_ISO
+
+
+def _reindex(v: Vault) -> tuple[int, int, int]:
+    return reindex_vault(
+        v.root,
+        v.db_path,
+        DummyBackend(dim=32),
+        chunk_size=64,
+        chunk_overlap=16,
+        note_paths=list(v.iter_note_paths()),
+        vault=v,
+    )
+
+
+def _indexed_ids(v: Vault) -> set[str]:
+    idx = Index(v.db_path, DummyBackend(dim=32))
+    try:
+        idx.connect()
+        return idx.known_note_ids()
+    finally:
+        idx.close()
+
+
+# ------------------------------------------------------------------
+# CORE-6 — a corrupted note with a plain filename keeps its index row
+# across reindex runs instead of being deleted + re-added each time.
+# ------------------------------------------------------------------
+
+
+def test_reindex_keeps_corrupted_plain_named_note_stable(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    p = v.notes_dir / "meeting notes.md"
+    p.write_text("---\ntitle: broken\nno closing marker\n", encoding="utf-8")
+
+    _reindex(v)
+    ids_first = _indexed_ids(v)
+    changed, deleted, _unchanged = _reindex(v)
+
+    assert (changed, deleted) == (0, 0)
+    assert _indexed_ids(v) == ids_first
 
 
 def test_startup_reindex_backs_up_notes_it_assigns_ids_to(tmp_path: Path) -> None:

@@ -2,8 +2,9 @@
 
 Each test fails against the pre-fix code: BOM-prefixed files losing
 their frontmatter (CORE-1), non-string YAML keys / list-shaped
-``source`` breaking every save (CORE-4) and notes without
-``updated_at`` being unsavable from the editor (WEB-2).
+``source`` breaking every save (CORE-4), notes without ``updated_at``
+being unsavable from the editor (WEB-2) and corrupted notes getting a
+new id on every read (CORE-6).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 from knowlet.config import KnowletConfig, save_config
 from knowlet.core.audit_log import AuditEventStore
 from knowlet.core.backups import BackupStore
-from knowlet.core.note import Note, new_id
+from knowlet.core.note import Note, is_safe_note_id, new_id
 from knowlet.core.vault import Vault
 from knowlet.web.server import create_app
 
@@ -198,3 +199,38 @@ def test_editor_can_save_note_without_updated_at(tmp_path: Path) -> None:
 
     assert r.status_code == 200, r.text
     assert Note.from_file(p).body.strip() == "typed"
+
+
+# ------------------------------------------------------------------
+# CORE-6 — a corrupted note with a non-ULID filename must keep one id
+# across reads (it used to mint a fresh ULID each time).
+# ------------------------------------------------------------------
+
+
+def test_corrupted_note_with_plain_filename_has_stable_id(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    (v.notes_dir / "inbox").mkdir()
+    p = v.notes_dir / "inbox" / "meeting notes.md"
+    p.write_text("---\ntitle: broken\nno closing marker\n", "utf-8")
+
+    first = v.read_note(p)
+    second = v.read_note(p)
+
+    assert first.frontmatter_status == "corrupted"
+    assert first.id == second.id == Note.from_file(p).id
+    assert is_safe_note_id(first.id)
+    # The file is left untouched (no auto-repair of corrupted notes).
+    assert p.read_text("utf-8") == "---\ntitle: broken\nno closing marker\n"
+
+
+def test_corrupted_notes_with_same_name_in_different_folders_get_distinct_ids(
+    tmp_path: Path,
+) -> None:
+    v = _mk_vault(tmp_path)
+    for folder in ("a", "b"):
+        (v.notes_dir / folder).mkdir()
+        (v.notes_dir / folder / "todo.md").write_text("---\ntitle: x\n", "utf-8")
+
+    ids = {Note.from_file(v.notes_dir / f / "todo.md").id for f in ("a", "b")}
+
+    assert len(ids) == 2
