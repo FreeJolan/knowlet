@@ -247,8 +247,10 @@ export function DesktopVaultLauncher(): React.ReactNode {
     try {
       await invoke("desktop_open_vault", { path });
     } catch (err) {
-      setError(String(err));
+      // refreshRecent clears the error, so it must run before the error is
+      // shown — the message carries the backend log tail.
       await refreshRecent();
+      setError(String(err));
     } finally {
       setBusy(null);
     }
@@ -633,7 +635,10 @@ export function DesktopVaultLauncher(): React.ReactNode {
           </div>
 
           {error && (
-            <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--panel)] px-3 py-2 text-sm text-[var(--ink)]">
+            <div
+              role="alert"
+              className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--danger)]/40 bg-[var(--panel)] px-3 py-2 text-sm text-[var(--ink)]"
+            >
               {error}
             </div>
           )}
