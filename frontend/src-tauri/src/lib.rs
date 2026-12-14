@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use backend::{
     create_vault_dir, delete_vault_local_files, initialize_vault_layout, preview_new_vault,
-    repo_root_from_manifest, resolve_backend_program, resolve_frontend_dist, validate_vault_dir,
-    BackendProcess, NewVaultPreview, BACKEND_BIN_ENV, VAULT_ENV,
+    repo_root_from_manifest, resolve_backend_program, resolve_frontend_dist, run_backend_command,
+    validate_vault_dir, BackendProcess, CliLifetime, NewVaultPreview, BACKEND_BIN_ENV, VAULT_ENV,
 };
 use backend_port::{load_preferred_port, save_preferred_port, should_persist_port};
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
@@ -283,8 +283,12 @@ async fn desktop_drive_connect(app: tauri::AppHandle) -> Result<DriveAccountStat
     run_blocking(move || {
         let account_vault = ensure_drive_account_vault(&app)?;
         // Waits for the user to finish OAuth in the browser (bounded by the
-        // backend's own consent timeout).
-        run_backend_cli(&account_vault, &["sync".to_string(), "connect".to_string()])?;
+        // backend's own consent timeout). Pointless once the app has quit.
+        run_backend_cli(
+            &account_vault,
+            &["sync".to_string(), "connect".to_string()],
+            CliLifetime::StopWithDesktop,
+        )?;
         drive_account_status(&app)
     })
     .await
@@ -301,6 +305,7 @@ async fn desktop_remote_vaults(app: tauri::AppHandle) -> Result<Vec<RemoteVaultS
                 "vaults".to_string(),
                 "--json".to_string(),
             ],
+            CliLifetime::StopWithDesktop,
         )?;
         serde_json::from_str(out.trim())
             .map_err(|err| format!("failed to parse remote vault list: {err}"))
@@ -339,6 +344,8 @@ async fn desktop_restore_remote_vault(
                 preview.target.clone(),
                 "--json".to_string(),
             ],
+            // Stopping mid-download would leave a half-filled vault folder.
+            CliLifetime::RunToCompletion,
         )?;
         switch_to_vault(&app, PathBuf::from(preview.target))
     })
@@ -887,38 +894,13 @@ fn drive_account_status<R: tauri::Runtime>(
     })
 }
 
-fn run_backend_cli(vault: &Path, args: &[String]) -> Result<String, String> {
+fn run_backend_cli(vault: &Path, args: &[String], lifetime: CliLifetime) -> Result<String, String> {
     let repo_root = repo_root_from_manifest()?;
     let current_exe = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current executable: {err}"))?;
     let backend_program =
         resolve_backend_program(std::env::var_os(BACKEND_BIN_ENV), &current_exe, &repo_root)?;
-    let output = std::process::Command::new(&backend_program.executable)
-        .args(&backend_program.prefix_args)
-        .args(args)
-        .env(VAULT_ENV, vault)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("failed to run knowlet backend command: {err}"))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(format!(
-        "knowlet backend command failed with status {}{}\n{}",
-        output.status,
-        if stdout.trim().is_empty() {
-            String::new()
-        } else {
-            format!("\nstdout:\n{}", stdout.trim())
-        },
-        if stderr.trim().is_empty() {
-            "stderr: <empty>".to_string()
-        } else {
-            format!("stderr:\n{}", stderr.trim())
-        }
-    ))
+    run_backend_command(&backend_program, vault, args, lifetime)
 }
 
 fn open_vault_from_menu(app: &tauri::AppHandle) -> Result<(), String> {

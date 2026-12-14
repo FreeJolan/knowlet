@@ -140,6 +140,9 @@ def _root(
     if version:
         console.print(f"knowlet {__version__}")
         raise typer.Exit()
+    # Every process the desktop app launches (the `web` sidecar, `sync
+    # connect` waiting on OAuth, …) must end once the app is gone.
+    _start_desktop_parent_watchdog_from_env()
     if ctx.invoked_subcommand is None:
         # Bare `knowlet` → drop into chat. Subcommands stay available via
         # `knowlet --help` / `knowlet <name>` for scripting and one-off ops.
@@ -184,7 +187,6 @@ def web(
     from knowlet._logging import configure_logging
 
     configure_logging(vault.root)
-    _start_desktop_parent_watchdog_from_env()
 
     fastapi_app = create_app(vault, cfg)
 
@@ -246,11 +248,12 @@ def _start_desktop_parent_watchdog_from_env(
             time.sleep(interval_seconds)
             if not _process_exists(parent_pid):
                 log.warning(
-                    "desktop parent process %s is gone; stopping knowlet web",
+                    "desktop parent process %s is gone; stopping knowlet",
                     parent_pid,
                 )
-                # SIGTERM goes through uvicorn's handler, so the lifespan
-                # shutdown (drainer.stop / scheduler / runtime.close) runs.
+                # In `web`, SIGTERM goes through uvicorn's handler, so the
+                # lifespan shutdown (drainer.stop / scheduler / runtime.close)
+                # runs; other commands have no handler and end right away.
                 # The hard exit is only the backstop for a hung shutdown;
                 # a clean one ends the process before the sleep returns.
                 signal.raise_signal(signal.SIGTERM)

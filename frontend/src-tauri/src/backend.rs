@@ -227,6 +227,60 @@ pub fn run_vault_init(program: &BackendProgram, vault: &Path) -> Result<(), Stri
     ))
 }
 
+/// How a one-off CLI child launched by the desktop relates to the app's life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliLifetime {
+    /// Exits once the app is gone (the CLI's parent-pid watchdog), so a quit
+    /// does not leave it waiting in the background.
+    StopWithDesktop,
+    /// Runs to completion even if the app quits meanwhile.
+    RunToCompletion,
+}
+
+pub fn run_backend_command(
+    program: &BackendProgram,
+    vault: &Path,
+    args: &[String],
+    lifetime: CliLifetime,
+) -> Result<String, String> {
+    let mut cmd = Command::new(&program.executable);
+    cmd.args(&program.prefix_args)
+        .args(args)
+        .env(VAULT_ENV, vault)
+        .stdin(Stdio::null());
+    match lifetime {
+        CliLifetime::StopWithDesktop => {
+            cmd.env(DESKTOP_PARENT_PID_ENV, std::process::id().to_string());
+        }
+        CliLifetime::RunToCompletion => {
+            cmd.env_remove(DESKTOP_PARENT_PID_ENV);
+        }
+    }
+    configure_backend_process_group(&mut cmd);
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to run knowlet backend command: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "knowlet backend command failed with status {}{}\n{}",
+        output.status,
+        if stdout.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\nstdout:\n{}", stdout.trim())
+        },
+        if stderr.trim().is_empty() {
+            "stderr: <empty>".to_string()
+        } else {
+            format!("stderr:\n{}", stderr.trim())
+        }
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NewVaultTargetKind {
     Ready,
@@ -1040,6 +1094,57 @@ mod tests {
         if !gone {
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
         }
+    }
+
+    /// Runs a fake backend CLI that reports the parent pid it was handed, its
+    /// process group and its own pid.
+    #[cfg(unix)]
+    fn run_cli_probe(lifetime: super::CliLifetime) -> (String, u32, u32) {
+        let dir = tempdir().unwrap();
+        let program = super::BackendProgram {
+            executable: "sh".into(),
+            prefix_args: vec![
+                "-c".to_string(),
+                "printf '%s %s %s' \"${KNOWLET_DESKTOP_PARENT_PID:-none}\" \
+                 \"$(ps -o pgid= -p $$ | tr -d ' ')\" \"$$\""
+                    .to_string(),
+            ],
+        };
+
+        let out = super::run_backend_command(
+            &program,
+            dir.path(),
+            &["sync".to_string(), "connect".to_string()],
+            lifetime,
+        )
+        .unwrap();
+
+        let mut fields = out.split_whitespace();
+        let parent = fields.next().unwrap().to_string();
+        let group = fields.next().unwrap().parse().unwrap();
+        let pid = fields.next().unwrap().parse().unwrap();
+        (parent, group, pid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_commands_tied_to_the_desktop_get_its_pid_and_their_own_group() {
+        // `sync connect` waits up to 5 minutes for OAuth; with the app's pid
+        // the CLI watchdog ends it once the app quits, and its own process
+        // group lets the whole PyInstaller tree be signalled.
+        let (parent, group, pid) = run_cli_probe(super::CliLifetime::StopWithDesktop);
+
+        assert_eq!(parent, std::process::id().to_string());
+        assert_eq!(group, pid, "CLI child must lead its own process group");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_commands_that_must_finish_are_not_tied_to_the_desktop() {
+        let (parent, group, pid) = run_cli_probe(super::CliLifetime::RunToCompletion);
+
+        assert_eq!(parent, "none");
+        assert_eq!(group, pid);
     }
 
     #[test]
