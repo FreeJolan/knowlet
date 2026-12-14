@@ -1,0 +1,157 @@
+"""Regression tests for the 2026-12 core note-parsing audit findings.
+
+Each test fails against the pre-fix code: BOM-prefixed files losing
+their frontmatter (CORE-1) and non-string YAML keys / list-shaped
+``source`` breaking every save (CORE-4).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from knowlet.config import KnowletConfig, save_config
+from knowlet.core.audit_log import AuditEventStore
+from knowlet.core.backups import BackupStore
+from knowlet.core.note import Note, new_id
+from knowlet.core.vault import Vault
+from knowlet.web.server import create_app
+
+_BOM = "\ufeff"
+
+
+def _mk_vault(tmp_path: Path) -> Vault:
+    v = Vault(tmp_path, backups=BackupStore(tmp_path))
+    v.init_layout()
+    return v
+
+
+def _app(tmp_path: Path):
+    v = Vault(tmp_path, audit_log=AuditEventStore(tmp_path), backups=BackupStore(tmp_path))
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    cfg.llm.api_key = "stub"
+    save_config(v.root, cfg)
+    app = create_app(v, cfg)
+    runtime = app.state.web_state.runtime_or_init()
+    return TestClient(app), v, runtime
+
+
+# ------------------------------------------------------------------
+# CORE-1 — a UTF-8 BOM before the opening `---` must not demote the
+# note to "no frontmatter" (which rewrote title / tags / created_at).
+# ------------------------------------------------------------------
+
+
+def test_bom_prefixed_note_keeps_frontmatter_and_is_not_rewritten(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    raw = (
+        f"{_BOM}---\nschema_version: 2\nid: {nid}\ntitle: Real Title\ntags: [physics]\n"
+        "created_at: '2020-01-01T00:00:00Z'\nupdated_at: '2020-01-02T00:00:00Z'\n---\nbody\n"
+    )
+    p.write_text(raw, encoding="utf-8")
+
+    note = v.read_note(p)
+
+    assert note.frontmatter_status == "valid"
+    assert note.title == "Real Title"
+    assert note.tags == ["physics"]
+    assert note.created_at == "2020-01-01T00:00:00Z"
+    assert note.body == "body\n"
+    assert p.read_text(encoding="utf-8") == raw, "read_note rewrote a complete BOM note"
+
+
+def test_bom_prefixed_note_without_id_keeps_metadata_and_drops_bom(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    p = v.notes_dir / "from-windows.md"
+    p.write_text(f"{_BOM}---\ntitle: Windows Note\ntags: [x]\n---\nhello\n", encoding="utf-8")
+
+    note = v.read_note(p)
+
+    assert note.title == "Windows Note"
+    assert note.tags == ["x"]
+    on_disk = p.read_bytes()
+    assert not on_disk.startswith(b"\xef\xbb\xbf"), "write re-added the BOM"
+    assert on_disk.count(b"---\n") == 2, "old frontmatter block was pushed into the body"
+    assert Note.from_file(p).id == note.id
+
+    # An edit keeps the file BOM-free and single-frontmatter too.
+    note.body = "edited"
+    v.write_note(note)
+    assert not p.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert Note.from_file(p).title == "Windows Note"
+
+
+# ------------------------------------------------------------------
+# CORE-4 — non-string YAML keys must not break saves; `source` must
+# come back as str | None.
+# ------------------------------------------------------------------
+
+
+_ODD_KEYS = "2024-05-01: hiking\n1: first\nyes: affirmative\non: switch\n"
+
+
+def test_note_with_non_string_keys_can_be_edited_and_round_trips(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    p.write_text(f"---\nschema_version: 2\nid: {nid}\ntitle: t\n{_ODD_KEYS}---\nbody\n", "utf-8")
+
+    note = v.read_note(p)
+    note.body = "edited"
+    v.write_note(note)  # raised TypeError: keywords must be strings
+
+    again = Note.from_file(p)
+    assert again.body.strip() == "edited"
+    assert again.extra_meta == {
+        "2024-05-01": "hiking",
+        "1": "first",
+        "yes": "affirmative",
+        "on": "switch",
+    }
+
+
+def test_note_with_non_string_keys_survives_trash_and_restore(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    p.write_text(f"---\nschema_version: 2\nid: {nid}\ntitle: t\n{_ODD_KEYS}---\nbody\n", "utf-8")
+
+    trashed = v.trash_note(p)
+    restored = v.restore_note(trashed)
+
+    assert Note.from_file(restored).extra_meta["2024-05-01"] == "hiking"
+
+
+def test_note_without_id_and_non_string_keys_gets_an_id(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    p = v.notes_dir / "obsidian.md"
+    p.write_text(f"---\ntitle: trip log\n{_ODD_KEYS}---\nbody\n", "utf-8")
+
+    note = v.read_note(p)  # raised TypeError
+
+    assert Note.from_file(p).id == note.id
+    assert note.title == "trip log"
+
+
+def test_unquoted_wikilink_source_is_a_string(tmp_path: Path) -> None:
+    client, v, runtime = _app(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    p.write_text(
+        f"---\nschema_version: 2\nid: {nid}\ntitle: t\nsource: [[Some Paper]]\n---\nbody\n",
+        "utf-8",
+    )
+    note = v.read_note(p)
+    assert note.source == "[[Some Paper]]"
+    runtime.index.upsert_note(note, chunk_size=400, chunk_overlap=40)
+
+    r = client.get(f"/api/notes/{nid}")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "[[Some Paper]]"

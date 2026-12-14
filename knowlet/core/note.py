@@ -265,7 +265,10 @@ class Note:
         # cluttering frontmatter on root-level notes.
         if self.folder is not None:
             meta["folder"] = self.folder
-        post = frontmatter.Post(self.body, **meta)
+        # Not ``Post(body, **meta)``: keyword arguments must be strings,
+        # and YAML keys need not be.
+        post = frontmatter.Post(self.body)
+        post.metadata.update(meta)
         return str(frontmatter.dumps(post))
 
     @classmethod
@@ -283,6 +286,10 @@ class Note:
         (where ``remote_text`` arrives as bytes, no path) — see
         Slice S5.5.
         """
+        # Windows editors save UTF-8 with a BOM; left in place it hides
+        # the opening ``---`` and the whole note reads as frontmatter-less.
+        # Dropped here, it is never written back either.
+        raw_text = raw_text.removeprefix(_BOM)
         fm_status, meta, body, corruption = _classify_frontmatter(raw_text)
 
         if fm_status != "valid":
@@ -375,7 +382,7 @@ class Note:
             aliases=coerce_str_list(meta.get("aliases")),
             created_at=str(meta.get("created_at") or now_iso()),
             updated_at=str(meta.get("updated_at") or now_iso()),
-            source=meta.get("source"),
+            source=_coerce_source(meta.get("source")),
             path=path,
             schema_version=schema_version,
             status=status,
@@ -394,6 +401,36 @@ _ULID_PATTERN = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 _YAML_KEY_PATTERN = re.compile(r"^[A-Za-z_][\w\-]*:\s*\S")
 _FIRST_HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 _FmStatus = Literal["valid", "auto_filled", "corrupted"]
+_BOM = "\ufeff"
+
+_YAML_STR_TAG = "tag:yaml.org,2002:str"
+# Tags YAML 1.1 resolves plain scalars to besides str.
+_YAML_IMPLICIT_TAGS = frozenset(
+    f"tag:yaml.org,2002:{name}" for name in ("bool", "int", "float", "null", "timestamp")
+)
+
+
+def _load_frontmatter_yaml(text: str) -> Any:
+    """``yaml.safe_load``, except top-level keys stay the text the user wrote.
+
+    YAML 1.1 reads plain keys such as ``2024-05-01``, ``1``, ``yes`` or
+    ``on`` as date / int / bool. Kept that way they can't be serialized
+    back (the dumper sorts keys, so mixed key types raise) and would not
+    round-trip anyway (``yes`` would come back as ``true``). As strings
+    they are re-emitted quoted, which every YAML reader (Obsidian's
+    included) still sees as the same property name."""
+    loader = yaml.SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        if isinstance(node, yaml.MappingNode):
+            for key_node, _value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode) and key_node.tag in _YAML_IMPLICIT_TAGS:
+                    key_node.tag = _YAML_STR_TAG
+        return loader.construct_document(node)  # type: ignore[no-untyped-call]
+    finally:
+        loader.dispose()  # type: ignore[no-untyped-call]
 
 
 def _classify_frontmatter(
@@ -450,7 +487,7 @@ def _classify_frontmatter(
             )
         yaml_text = "\n".join(lines[leading_blank + 1 : close_idx])
         try:
-            parsed = yaml.safe_load(yaml_text)
+            parsed = _load_frontmatter_yaml(yaml_text)
         except yaml.YAMLError as exc:
             body = "\n".join(lines[close_idx + 1 :]).lstrip("\n")
             return (
@@ -505,6 +542,23 @@ def coerce_str_list(raw: Any) -> list[str]:
     if isinstance(raw, (list, tuple, set)):
         return [str(t) for t in raw if t is not None and str(t) != ""]
     return [str(raw)]
+
+
+def _coerce_source(raw: Any) -> str | None:
+    """``source`` is free text. An unquoted Obsidian link
+    (``source: [[Some Paper]]``) parses as a nested list; turn it back
+    into the text that was typed instead of leaking a list."""
+    if raw is None or raw == "":
+        return None
+    return _source_text(raw)
+
+
+def _source_text(raw: Any) -> str:
+    if isinstance(raw, list):
+        if len(raw) == 1 and isinstance(raw[0], list) and len(raw[0]) == 1:
+            return f"[[{_source_text(raw[0][0])}]]"
+        return ", ".join(_source_text(item) for item in raw)
+    return str(raw)
 
 
 def _id_from_filename(path: Path) -> str:
