@@ -413,6 +413,7 @@ def vault_restore_snapshot(
     from rich.prompt import Confirm
 
     from knowlet.core.index import delete_index_db
+    from knowlet.core.sync.state import sync_state_db_path
 
     vault = resolve_vault_or_die()
     snap_dir = vault.state_dir / SNAPSHOT_DIR_NAME
@@ -472,18 +473,73 @@ def vault_restore_snapshot(
     # next to the live one's WAL: SQLite would replay it on open and
     # silently undo the restore. Drop those sidecars first; any sidecars
     # the snapshot itself carries are copied back after.
+    #
+    # The live sync_state.sqlite is kept: it records what Drive holds
+    # now. The snapshot's copy would make the restored files look synced
+    # at old revisions, and the next sync would pull Drive's newer copies
+    # right over the restore.
+    snap_sync_state = sync_state_db_path(src_root)
     for snap_db in src_root.rglob("*"):
+        if snap_db == snap_sync_state:
+            continue
         if snap_db.is_file() and _is_sqlite_db(snap_db):
             _remove_sqlite_sidecars(vault.root / snap_db.relative_to(src_root))
+
+    def _keep_live_sync_state(directory: str, names: list[str]) -> list[str]:
+        if Path(directory) != snap_sync_state.parent:
+            return []
+        return [n for n in names if n.startswith(snap_sync_state.name)]
+
     for entry in src_root.iterdir():
         dst = vault.root / entry.name
         if entry.is_file():
             _restore_copy(entry, dst)
         elif entry.is_dir():
-            shutil.copytree(entry, dst, copy_function=_restore_copy, dirs_exist_ok=True)
+            shutil.copytree(
+                entry,
+                dst,
+                ignore=_keep_live_sync_state,
+                copy_function=_restore_copy,
+                dirs_exist_ok=True,
+            )
+
+    # 5. Restored files are local changes as far as sync is concerned.
+    _queue_restored_files_for_push(vault)
 
     console.print(f"[green]restored from {src_root.name}[/green]")
     console.print("[dim]· run `knowlet reindex` to rebuild the search index[/dim]")
+
+
+def _queue_restored_files_for_push(vault: Vault) -> None:
+    """Mark every restored note and syncable vault file dirty so the push
+    drainer uploads it. Restored files keep their snapshot-time mtimes,
+    so without this a note looks unchanged-but-behind and the next sync
+    replaces it with Drive's copy. No-op for vaults without sync."""
+    from knowlet.cli._sync_marks import mark_dirty
+    from knowlet.core.sync.note_bookkeeping import sync_configured
+    from knowlet.core.sync.tracked_files import (
+        iter_syncable_vault_files,
+        queue_syncable_file_if_authenticated,
+    )
+
+    if not sync_configured(vault.root):
+        return
+    note_ids: list[str] = []
+    for path in vault.iter_note_paths():
+        try:
+            note_ids.append(Note.from_file(path).id)
+        except (OSError, UnicodeDecodeError):
+            note_ids.append(path.stem)
+    mark_dirty(vault.root, note_ids)
+    try:
+        for item in iter_syncable_vault_files(vault.root):
+            queue_syncable_file_if_authenticated(
+                vault_root=vault.root,
+                entity_type=item.entity_type,
+                entity_id=item.entity_id,
+            )
+    except Exception as exc:
+        err_console.print(f"[yellow]warning: sync bookkeeping failed: {exc}[/yellow]")
 
 
 # ---------------- Phase 2 E — export / import (portability) ----------

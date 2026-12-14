@@ -178,3 +178,69 @@ def test_sync_push_only_pushes_notes_and_files_with_local_changes(
     assert sorted(pushed_notes) == sorted([edited.id, fresh.id])
     assert "01CARD.json" not in pushed_files
     assert "Conflict" not in result.output
+
+
+# ------------------------------------------------------------------
+# CLI-3 — sync must not silently revert a snapshot / backup restore
+# ------------------------------------------------------------------
+
+
+def test_restore_snapshot_keeps_live_sync_state_and_queues_restored_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note, new_id
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    vault = _vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Plan", body="version 1")
+    vault.write_note(note)
+    card = vault.cards_dir / "01CARD.json"
+    card.write_text('{"front": "v1"}', encoding="utf-8")
+    _track(vault, "note", note.id, drive_file_id="DRIVE-N", etag="rev-1")
+    _track(vault, CARD_ENTITY_TYPE, "01CARD.json", drive_file_id="DRIVE-C", etag="rev-1")
+    r = runner.invoke(app, ["vault", "snapshot", "--label", "before"])
+    assert r.exit_code == 0, r.output
+
+    # Later: both were edited and synced (Drive is now at rev-2).
+    edited = Note.from_file(vault.notes_dir / f"{note.id}.md")
+    edited.body = "version 2"
+    vault.write_note(edited)
+    card.write_text('{"front": "v2"}', encoding="utf-8")
+    _track(vault, "note", note.id, drive_file_id="DRIVE-N", etag="rev-2")
+    _track(vault, CARD_ENTITY_TYPE, "01CARD.json", drive_file_id="DRIVE-C", etag="rev-2")
+
+    r = runner.invoke(app, ["vault", "restore-snapshot", "-y", "2"])
+    assert r.exit_code == 0, r.output
+
+    assert "version 1" in (vault.notes_dir / f"{note.id}.md").read_text(encoding="utf-8")
+    note_row = _row(vault, "note", note.id)
+    card_row = _row(vault, CARD_ENTITY_TYPE, "01CARD.json")
+    assert note_row is not None and card_row is not None
+    # The live sync state (Drive is at rev-2) survives the restore...
+    assert note_row.last_known_etag == "rev-2"
+    assert card_row.last_known_etag == "rev-2"
+    # ...and the restored content is queued to be pushed, not "stale".
+    assert note_row.dirty is True
+    assert card_row.dirty is True
+
+
+def test_backups_restore_queues_the_restored_note_for_push(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note, new_id
+
+    vault = _vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Plan", body="old version")
+    path = vault.write_note(note)
+    backup = BackupStore(vault.root).backup_before_overwrite("note", note.id, path)
+    assert backup is not None
+    _track(vault, "note", note.id, drive_file_id="DRIVE-N", etag="rev-2")
+    # The user moves the live file aside, then restores the backup.
+    path.rename(tmp_path / "aside.md")
+
+    r = runner.invoke(app, ["backups", "restore", str(backup), "--to", str(path)])
+    assert r.exit_code == 0, r.output
+
+    assert "old version" in path.read_text(encoding="utf-8")
+    row = _row(vault, "note", note.id)
+    assert row is not None and row.dirty is True

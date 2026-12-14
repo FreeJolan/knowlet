@@ -19,7 +19,7 @@ Sub-commands:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.markup import escape
@@ -79,12 +79,41 @@ def backups_restore(
     try:
         out = store.restore(backup, dest)
         console.print(f"[green]restored[/green] {escape(backup.name)} → {escape(str(out))}")
+        _queue_restored_for_push(vault, out)
     except FileExistsError as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     except FileNotFoundError as exc:
         err_console.print(f"[red]backup not found:[/red] {escape(str(backup))}")
         raise typer.Exit(code=2) from exc
+
+
+def _queue_restored_for_push(vault: Any, path: Path) -> None:
+    """A restored note / vault file is a local change: queue it for the
+    push drainer. Otherwise its old mtime makes it look unchanged and the
+    next sync replaces it with Drive's copy. No-op outside the vault or
+    when sync isn't set up."""
+    from knowlet.cli._sync_marks import mark_dirty
+    from knowlet.core.note import Note
+    from knowlet.core.sync.tracked_files import queue_syncable_vault_file_if_authenticated
+
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(vault.notes_dir.resolve())
+        is_note = resolved.suffix == ".md"
+    except (OSError, ValueError):
+        is_note = False
+    if is_note:
+        try:
+            note_id = Note.from_file(path).id
+        except (OSError, UnicodeDecodeError):
+            note_id = path.stem
+        mark_dirty(vault.root, [note_id])
+        return
+    try:
+        queue_syncable_vault_file_if_authenticated(vault_root=vault.root, path=path.resolve())
+    except Exception as exc:
+        err_console.print(f"[yellow]warning: sync bookkeeping failed: {exc}[/yellow]")
 
 
 @app.command("prune")
