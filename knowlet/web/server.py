@@ -6823,6 +6823,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             create_note_draft_from_info,
         )
         from knowlet.core.digest_items import RawInfoStore
+        from knowlet.core.digest_review import DigestReviewError
 
         store = RawInfoStore(runtime.vault.digest_items_dir)
         try:
@@ -6839,6 +6840,12 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"raw info not found: {info_id}",
+            ) from exc
+        except DigestReviewError as exc:
+            # Already included / discarded: not an AI failure (502).
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
             ) from exc
         except RawInfoDraftError as exc:
             raise HTTPException(
