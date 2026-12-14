@@ -363,6 +363,48 @@ export function NoteView({
     [qc, resetToServer],
   );
 
+  // A conflict merge was written to disk. resolve-merge can keep the
+  // note's `updated_at`, so the cache-change effect below would read the
+  // refetched note as the version the editor already holds and keep the
+  // pre-merge text, which the next autosave then writes over the merge.
+  // Load the merged file explicitly, queued behind any in-flight write.
+  const reloadAfterMerge = useCallback(() => {
+    const id = loadedIdRef.current;
+    if (!id) return;
+    const token = loadTokenRef.current;
+    void enqueueNoteWrite(id, async () => {
+      const fresh = await qc.fetchQuery({
+        queryKey: QK.note(id),
+        queryFn: () => getNote(id),
+        staleTime: 0,
+      });
+      noteVersionsRef.current.set(id, fresh.updated_at);
+      lastSentRef.current.delete(id);
+      if (loadedIdRef.current !== id || loadTokenRef.current !== token) return;
+      // Text typed before the merge that never reached the disk is not
+      // part of it: keep it for the user instead of dropping it.
+      const unsaved =
+        bodyRef.current !== lastSavedRef.current &&
+        bodyRef.current !== fresh.body
+          ? bodyRef.current
+          : null;
+      if (unsaved !== null) saveUnsavedRecovery(id, unsaved);
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      resetToServer(id, fresh);
+      lastSentRef.current.set(id, contentKey({ ...metaOf(fresh), body: fresh.body }));
+      setSavingState("idle");
+      if (unsaved !== null) {
+        setConflict({ noteId: id, recovery: loadUnsavedRecovery(id) });
+      }
+    }).catch(() => {
+      // The backend just answered the merge; if it is unreachable now,
+      // the editor's next save reports that.
+    });
+  }, [qc, resetToServer]);
+
   const runWrite = useCallback(
     (w: NoteWrite): Promise<NoteWriteResult> =>
       enqueueNoteWrite(w.id, async () => {
@@ -1294,6 +1336,7 @@ export function NoteView({
               noteTitle={note.data?.title ?? ""}
               open={mergeOpen}
               onOpenChange={setMergeOpen}
+              onMerged={reloadAfterMerge}
             />
             <ViewModeToggle value={viewMode} onChange={setViewMode} t={t} />
           </div>

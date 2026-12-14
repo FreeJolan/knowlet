@@ -61,6 +61,12 @@ interface Props {
   noteTitle: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The merge was written to disk. The owner of the open editor must
+   *  load the merged file into it: resolve-merge can keep the note's
+   *  `updated_at`, so a plain cache refetch looks like the version the
+   *  editor already has, and its next autosave would write the
+   *  pre-merge text back over the merge. */
+  onMerged?: () => void;
 }
 
 export function ConflictMergeView({
@@ -68,6 +74,7 @@ export function ConflictMergeView({
   noteTitle,
   open,
   onOpenChange,
+  onMerged,
 }: Props): React.ReactNode {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -186,6 +193,12 @@ export function ConflictMergeView({
       // #107a — drop the conflict from the global inbox count
       // immediately rather than waiting for the next 60s poll.
       void qc.invalidateQueries({ queryKey: QK.syncConflicts });
+      // The merged file can change links, tags and the title.
+      void qc.invalidateQueries({ queryKey: QK.tree });
+      void qc.invalidateQueries({ queryKey: ["backlinks"] });
+      void qc.invalidateQueries({ queryKey: QK.tags });
+      void qc.invalidateQueries({ queryKey: QK.tagsWithNotes });
+      onMerged?.();
       onOpenChange(false);
     },
   });
