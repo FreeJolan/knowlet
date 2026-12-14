@@ -87,6 +87,55 @@ def test_note_chat_apply_tool_checks_the_users_own_message(tmp_path: Path) -> No
     assert client.get(f"/api/notes/{note.id}").json()["body"] == old
 
 
+def _index_corrupted_note(v: Vault, runtime: Any) -> str:
+    """A non-ULID file with broken YAML gets a fresh random id on every
+    read; return the id the index holds (the one URLs carry)."""
+    path = v.notes_dir / "My note.md"
+    path.write_text(
+        "---\ntitle: [broken\n---\nRAG means putting every note into the prompt.\n",
+        encoding="utf-8",
+    )
+    note = Note.from_file(path)
+    assert note.frontmatter_status == "corrupted"
+    runtime.index.upsert_note(note, chunk_size=400, chunk_overlap=40)
+    return note.id
+
+
+def test_note_chat_tools_use_the_url_id_for_a_corrupted_note(tmp_path: Path) -> None:
+    from tests.test_web_note_chat import CheckCurrentNoteStubLLM
+
+    _, client, v, runtime = _app(tmp_path)
+    note_id = _index_corrupted_note(v, runtime)
+    stub = CheckCurrentNoteStubLLM()
+    runtime.llm = stub
+    runtime.session.llm = stub
+    r = client.post(f"/api/chat/note/{note_id}/stream", json={"text": "帮我检查这篇笔记"})
+    assert r.status_code == 200
+    results = [e for e in _parse_sse(r.text) if e["type"] == "tool_result"]
+    assert results, r.text
+    assert "error" not in results[0]["payload"], results[0]["payload"]
+
+
+def test_quiz_scope_uses_the_url_id_for_a_corrupted_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from knowlet.core.quiz import QuizQuestion
+
+    _, client, v, runtime = _app(tmp_path)
+    note_id = _index_corrupted_note(v, runtime)
+    seen: list[str] = []
+
+    def _gen(_llm, notes, n=5):
+        seen.extend(nid for nid, _t, _b in notes)
+        return [QuizQuestion(type="recall", question="q", reference_answer="a")]
+
+    monkeypatch.setattr(server_mod, "generate_quiz", _gen)
+    r = client.post("/api/quiz/start", json={"note_ids": [note_id]})
+    assert r.status_code == 200, r.text
+    assert seen == [note_id]
+    assert r.json()["scope_note_ids"] == [note_id]
+
+
 # ------------------------------------------------ draft chat anchor
 
 

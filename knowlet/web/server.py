@@ -3931,7 +3931,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             llm=runtime.session.llm,
             registry=runtime.session.registry,
             ctx=session_ctx,
-            current_note_id=note.id,
+            # The URL id, not ``note.id``: a corrupted non-ULID note
+            # gets a fresh id on every read, so the tools' index lookup
+            # would miss (same rule as get_note / repair).
+            current_note_id=note_id,
         )
         # A6: seed prior clean turns so the model has conversation memory.
         for m in req.history:
@@ -6092,7 +6095,9 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     detail=f"note file missing on disk: {path}",
                 )
             note = Note.from_file(path)
-            notes_for_llm.append((note.id, note.title, note.body))
+            # Index id, not ``note.id`` (random per read for a corrupted
+            # non-ULID note) — it is what the quiz stores and links to.
+            notes_for_llm.append((nid, note.title, note.body))
 
         try:
             questions = generate_quiz(runtime.llm, notes_for_llm, n=n)
