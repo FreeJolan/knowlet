@@ -1719,6 +1719,7 @@ name = "knowlet-desktop"
 version = "0.0.26"
 dependencies = [
  "log",
+ "objc2",
  "rfd",
  "serde",
  "serde_json",

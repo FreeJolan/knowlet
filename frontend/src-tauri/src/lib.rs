@@ -3,7 +3,9 @@ pub mod recent_vaults;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use backend::{
     create_vault_dir, delete_vault_local_files, initialize_vault_layout, preview_new_vault,
@@ -13,6 +15,7 @@ use backend::{
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 use tauri_plugin_window_state::{StateFlags, WindowExt};
@@ -37,6 +40,9 @@ const DESKTOP_DATA_SCOPE_ENV: &str = "KNOWLET_DESKTOP_DATA_SCOPE";
 const RECENT_VAULTS_FILENAME: &str = "recent-vaults.json";
 const WINDOW_STATE_FILENAME: &str = ".window-state.json";
 const DRIVE_ACCOUNT_VAULT_DIR: &str = "drive-account-vault";
+/// A new window stays hidden until its first page load finishes; a load that
+/// fails or hangs must still not leave the app without a visible window.
+const WINDOW_REVEAL_FALLBACK: Duration = Duration::from_secs(3);
 
 struct DesktopState {
     backend: Mutex<Option<BackendProcess>>,
@@ -353,6 +359,11 @@ pub fn run() {
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(desktop_window_state_flags())
                 .with_filename(desktop_window_state_filename())
+                // Both windows restore their state themselves, once, while
+                // still hidden (build_desktop_window). A second restore here
+                // queued a second macOS zoom, and zooms toggle.
+                .skip_initial_state(WINDOW_MAIN)
+                .skip_initial_state(WINDOW_VAULT_LAUNCHER)
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -962,22 +973,17 @@ fn show_vault_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(
             .map_err(|err| format!("failed to focus vault launcher: {err}"));
     }
 
-    WebviewWindowBuilder::new(
-        app,
-        WINDOW_VAULT_LAUNCHER,
-        WebviewUrl::App(VAULT_LAUNCHER_URL.into()),
+    build_desktop_window(
+        WebviewWindowBuilder::new(
+            app,
+            WINDOW_VAULT_LAUNCHER,
+            WebviewUrl::App(VAULT_LAUNCHER_URL.into()),
+        )
+        .title("Knowlet Vaults")
+        .inner_size(920.0, 640.0)
+        .min_inner_size(760.0, 560.0),
+        "vault launcher",
     )
-    .title("Knowlet Vaults")
-    .inner_size(920.0, 640.0)
-    .min_inner_size(760.0, 560.0)
-    .resizable(true)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("failed to open vault launcher: {err}"))
-    .and_then(|window| {
-        restore_desktop_window_state(&window)?;
-        show_and_focus_window(&window, "vault launcher")
-    })
 }
 
 fn open_main_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
@@ -993,22 +999,115 @@ fn open_main_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
             .map_err(|err| format!("failed to focus Knowlet window: {err}"));
     }
 
-    WebviewWindowBuilder::new(
-        app,
-        WINDOW_MAIN,
-        WebviewUrl::External(url.parse().map_err(|err| format!("{err}"))?),
+    build_desktop_window(
+        WebviewWindowBuilder::new(
+            app,
+            WINDOW_MAIN,
+            WebviewUrl::External(url.parse().map_err(|err| format!("{err}"))?),
+        )
+        .title("Knowlet")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(980.0, 640.0),
+        "Knowlet window",
     )
-    .title("Knowlet")
-    .inner_size(1280.0, 860.0)
-    .min_inner_size(980.0, 640.0)
-    .resizable(true)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("failed to open Knowlet window: {err}"))
-    .and_then(|window| {
-        restore_desktop_window_state(&window)?;
-        show_and_focus_window(&window, "Knowlet window")
-    })
+}
+
+/// Builds a window hidden, restores its saved geometry, and shows it once its
+/// first page load finishes (VS Code / Electron's `ready-to-show` pattern).
+///
+/// On macOS, tao applies the restored size, position and maximize
+/// asynchronously on the main queue, while `show()` is synchronous. Showing
+/// right after `restore_state` therefore put the window on screen at its
+/// default size and then animated it to the saved frame. By the time the
+/// first page load finishes those queued changes have run, so the window
+/// appears at its final frame with its content already painted.
+fn build_desktop_window<R: tauri::Runtime>(
+    builder: WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
+    description: &'static str,
+) -> Result<(), String> {
+    let reveal = Arc::new(WindowReveal::default());
+    let reveal_on_load = Arc::clone(&reveal);
+    let window = builder
+        .resizable(true)
+        .visible(false)
+        .on_page_load(move |window, payload| {
+            // Page-load callbacks run on the main thread.
+            if should_reveal_on_page_load(payload.event()) && reveal_on_load.claim() {
+                reveal_new_window(&window, description);
+            }
+        })
+        .build()
+        .map_err(|err| format!("failed to open {description}: {err}"))?;
+    // The page-load handler is already attached, so failing here would leave
+    // a window that still appears while the caller reports a failed launch.
+    // A geometry restore is cosmetic: fall back to the default frame.
+    let _ = restore_desktop_window_state(&window);
+
+    std::thread::spawn(move || {
+        std::thread::sleep(WINDOW_REVEAL_FALLBACK);
+        if reveal.claim() {
+            let target = window.clone();
+            let _ = window.run_on_main_thread(move || reveal_new_window(&target, description));
+        }
+    });
+    Ok(())
+}
+
+/// Shows a new window for the first time. Must run on the main thread.
+fn reveal_new_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, description: &str) {
+    // The window is already at its final frame, but macOS still scales a newly
+    // ordered-in window up from ~98%, which reads as the window resizing at
+    // launch. Windows Safari or Activity Monitor restore at launch appear
+    // without it; later hides and shows keep the system animation.
+    #[cfg(target_os = "macos")]
+    macos_window::set_animation_behavior(window, macos_window::ANIMATION_BEHAVIOR_NONE);
+    let _ = show_and_focus_window(window, description);
+    #[cfg(target_os = "macos")]
+    macos_window::set_animation_behavior(window, macos_window::ANIMATION_BEHAVIOR_DEFAULT);
+}
+
+#[cfg(target_os = "macos")]
+mod macos_window {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    // NSWindowAnimationBehavior values from AppKit's NSWindow.h.
+    pub const ANIMATION_BEHAVIOR_DEFAULT: isize = 0;
+    pub const ANIMATION_BEHAVIOR_NONE: isize = 2;
+
+    /// Must be called on the main thread.
+    pub fn set_animation_behavior<R: tauri::Runtime>(
+        window: &tauri::WebviewWindow<R>,
+        behavior: isize,
+    ) {
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        // SAFETY: tao owns a live NSWindow for every open Tauri window, and
+        // the caller runs on the main thread as AppKit requires.
+        unsafe {
+            let Some(ns_window) = (ns_window as *const AnyObject).as_ref() else {
+                return;
+            };
+            let _: () = msg_send![ns_window, setAnimationBehavior: behavior];
+        }
+    }
+}
+
+fn should_reveal_on_page_load(event: PageLoadEvent) -> bool {
+    matches!(event, PageLoadEvent::Finished)
+}
+
+/// Lets exactly one of the page-load handler and the fallback timer show a new
+/// window. Later page loads (reloads, vault switches) must not re-show a
+/// window the user has hidden.
+#[derive(Default)]
+struct WindowReveal(AtomicBool);
+
+impl WindowReveal {
+    fn claim(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
 }
 
 fn close_vault_launcher(app: &tauri::AppHandle) {
@@ -1185,6 +1284,41 @@ mod tests {
         assert!(source.contains("tauri_plugin_window_state::Builder::new()"));
         assert!(source.contains(".with_state_flags(desktop_window_state_flags())"));
         assert!(source.contains(".with_filename(desktop_window_state_filename())"));
+    }
+
+    #[test]
+    fn desktop_windows_restore_their_state_exactly_once() {
+        // The plugin restores every new window in on_window_ready, and the
+        // window builders restore again before the first show. Two restores of
+        // a maximized window queue two macOS zooms, which toggle: the window
+        // visibly grew, shrank and grew again at launch.
+        let source = include_str!("lib.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("lib.rs has non-test code");
+
+        assert!(source.contains(".skip_initial_state(WINDOW_MAIN)"));
+        assert!(source.contains(".skip_initial_state(WINDOW_VAULT_LAUNCHER)"));
+    }
+
+    #[test]
+    fn desktop_windows_reveal_only_after_first_page_load() {
+        use tauri::webview::PageLoadEvent;
+
+        assert!(!super::should_reveal_on_page_load(PageLoadEvent::Started));
+        assert!(super::should_reveal_on_page_load(PageLoadEvent::Finished));
+    }
+
+    #[test]
+    fn desktop_window_reveal_happens_once() {
+        // Page load and the fallback timer race to show a new window; only the
+        // first may show it, so a later reload of a window the user hid (Cmd+W)
+        // does not pop it back up.
+        let reveal = super::WindowReveal::default();
+
+        assert!(reveal.claim());
+        assert!(!reveal.claim());
+        assert!(!reveal.claim());
     }
 
     #[test]
