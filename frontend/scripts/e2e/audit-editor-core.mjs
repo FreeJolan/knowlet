@@ -9,6 +9,7 @@
  *   - FE1-8  adding the first tag / alias keeps the input open
  *   - FE1-9  `/` template insert fills {{date}} with the local date
  *   - FE1-10 on macOS Ctrl+N / Ctrl+P stay editor line navigation
+ *   - FE1-11 failed tree rename / move / delete show the server's error
  */
 
 import {
@@ -384,6 +385,73 @@ try {
       `both aliases saved — got ${JSON.stringify(saved.aliases)}`,
     );
     await page.keyboard.press("Escape");
+  });
+
+  // ---------------- FE1-11 ----------------
+  await runTest("FE1-11 failed tree rename / move / delete show the server error", async () => {
+    const treeError = page.locator('[data-testid="file-tree-error"]');
+    const failWith = (detail) =>
+      safeRoute((route) =>
+        route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ detail }),
+        }),
+      );
+
+    // Folder rename.
+    const renameFail = failWith("rename refused by disk");
+    await page.route("**/api/folders", renameFail);
+    try {
+      await treeRow("fail-dst").click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Rename" }).click();
+      const input = page.locator('input[data-rename-input="true"]');
+      await input.waitFor({ state: "visible", timeout: 3000 });
+      await input.fill("fail-dst-renamed");
+      await page.keyboard.press("Enter");
+      await treeError.waitFor({ state: "visible", timeout: 3000 });
+      const text = await treeError.textContent();
+      assert(text.includes("rename refused by disk"), `rename error shown — got ${JSON.stringify(text)}`);
+      await treeRow("fail-dst").waitFor({ state: "visible", timeout: 3000 });
+    } finally {
+      await page.unroute("**/api/folders", renameFail);
+    }
+    await page.locator('[data-testid="file-tree-error-dismiss"]').click();
+    await treeError.waitFor({ state: "detached", timeout: 2000 });
+
+    // Note move (drag into a folder).
+    const moveFail = failWith("move refused by disk");
+    await page.route("**/api/notes/*/move", moveFail);
+    try {
+      await treeRow("fail-note").dragTo(treeRow("fail-dst"));
+      await treeError.waitFor({ state: "visible", timeout: 3000 });
+      const text = await treeError.textContent();
+      assert(text.includes("move refused by disk"), `move error shown — got ${JSON.stringify(text)}`);
+    } finally {
+      await page.unroute("**/api/notes/*/move", moveFail);
+    }
+
+    // Note delete.
+    const deleteFail = failWith("delete refused by disk");
+    const onlyDelete = safeRoute(async (route) => {
+      if (route.request().method() === "DELETE") await deleteFail(route);
+      else await route.continue();
+    });
+    await page.route("**/api/notes/*", onlyDelete);
+    try {
+      await treeRow("fail-note").click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Delete" }).click();
+      const dialog = page.locator('[data-testid="file-tree-delete-confirm"]');
+      await dialog.getByRole("button", { name: "Move to trash" }).click();
+      await page
+        .locator('[data-testid="file-tree-error"]')
+        .filter({ hasText: "delete refused by disk" })
+        .waitFor({ state: "visible", timeout: 3000 });
+      await treeRow("fail-note").waitFor({ state: "visible", timeout: 3000 });
+    } finally {
+      await page.unroute("**/api/notes/*", onlyDelete);
+    }
+    await page.locator('[data-testid="file-tree-error-dismiss"]').click();
   });
 
   // ---------------- FE1-6 ----------------

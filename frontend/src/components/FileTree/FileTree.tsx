@@ -17,6 +17,7 @@ import {
   FolderPlus,
   Loader2,
   Star,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,6 +128,17 @@ function renameFolderInTree(root: TreeFolder, path: string, newName: string): Tr
     };
   }
   return walk(root, 0);
+}
+
+/** The server's reason for a failed write (`ApiError.detail`), else the
+ *  thrown error's message. */
+function describeError(err: unknown): string {
+  if (err && typeof err === "object") {
+    const detail = (err as { detail?: unknown }).detail;
+    if (typeof detail === "string" && detail) return detail;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return String(err);
 }
 
 const NOTE_RENAME_MUTATION_KEY = ["file-tree", "rename-note"] as const;
@@ -268,7 +280,16 @@ export function FileTree({
     // waiting out the staleTime window.
     void qc.invalidateQueries({ queryKey: QK.favorites });
   };
-  const startBusy = () => onMutating?.(true);
+  // The last failed tree write, shown above the tree (with the server's
+  // reason) until dismissed or the next tree write starts. Without it a
+  // refused rename / move / delete just snaps the row back.
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const failedWith = (key: string) => (err: unknown) =>
+    setTreeError(t(key, { detail: describeError(err) }));
+  const startBusy = () => {
+    setTreeError(null);
+    onMutating?.(true);
+  };
   const settled = () => {
     onMutating?.(false);
     refresh();
@@ -303,7 +324,7 @@ export function FileTree({
     //     内容区标题没实时刷新"). settled() invalidates both, but
     //     until that fires the per-note cache returns stale data.
     onMutate: ({ id, title }) => {
-      onMutating?.(true);
+      startBusy();
       const previousTree = qc.getQueryData<TreeFolder>(QK.tree);
       if (previousTree) {
         qc.setQueryData<TreeFolder>(
@@ -319,11 +340,12 @@ export function FileTree({
       }
       return { previousTree, previousNote, id };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.previousTree) qc.setQueryData(QK.tree, ctx.previousTree);
       if (ctx?.previousNote && ctx?.id) {
         qc.setQueryData(QK.note(ctx.id), ctx.previousNote);
       }
+      failedWith("tree.renameFailed")(err);
     },
     onSuccess: (data, vars) => {
       // PUT response is the canonical post-rename note; trust it over
@@ -337,7 +359,7 @@ export function FileTree({
     mutationFn: ({ path, newName }: { path: string; newName: string }) =>
       renameFolder(path, newName),
     onMutate: ({ path, newName }) => {
-      onMutating?.(true);
+      startBusy();
       const previous = qc.getQueryData<TreeFolder>(QK.tree);
       if (previous) {
         qc.setQueryData<TreeFolder>(
@@ -347,8 +369,9 @@ export function FileTree({
       }
       return { previous };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.previous) qc.setQueryData(QK.tree, ctx.previous);
+      failedWith("tree.renameFailed")(err);
     },
     onSettled: settled,
   });
@@ -359,7 +382,10 @@ export function FileTree({
       await qc.invalidateQueries({ queryKey: QK.tree });
       setPendingCreate(null);
     },
-    onError: () => setPendingCreate(null),
+    onError: (err) => {
+      setPendingCreate(null);
+      failedWith("tree.createFailed")(err);
+    },
     onSettled: () => onMutating?.(false),
   });
   const createNoteM = useMutation({
@@ -398,9 +424,10 @@ export function FileTree({
       setPendingCreate(null);
       onSelectNote(note.id);
     },
-    onError: () => {
+    onError: (err) => {
       // Mutation failed — drop the placeholder so the user can retry.
       setPendingCreate(null);
+      failedWith("tree.createFailed")(err);
     },
     onSettled: () => {
       onMutating?.(false);
@@ -411,22 +438,26 @@ export function FileTree({
   const moveNoteM = useMutation({
     mutationFn: ({ id, target }: { id: string; target: string }) => moveNote(id, target),
     onMutate: startBusy,
+    onError: failedWith("tree.moveFailed"),
     onSettled: settled,
   });
   const moveFolderM = useMutation({
     mutationFn: ({ src, dstParent }: { src: string; dstParent: string }) =>
       moveFolder(src, dstParent),
     onMutate: startBusy,
+    onError: failedWith("tree.moveFailed"),
     onSettled: settled,
   });
   const deleteNoteM = useMutation({
     mutationFn: deleteNote,
     onMutate: startBusy,
+    onError: failedWith("tree.deleteFailed"),
     onSettled: settled,
   });
   const deleteFolderM = useMutation({
     mutationFn: deleteFolder,
     onMutate: startBusy,
+    onError: failedWith("tree.deleteFailed"),
     onSettled: settled,
   });
 
@@ -820,6 +851,26 @@ export function FileTree({
           </button>
         </div>
       </div>
+      {treeError !== null && (
+        <div
+          role="alert"
+          data-testid="file-tree-error"
+          className="flex shrink-0 items-start gap-2 border-b py-1.5 pr-1 pl-3 text-xs text-destructive"
+          style={{ borderColor: "var(--line)" }}
+        >
+          <span className="min-w-0 flex-1 break-words">{treeError}</span>
+          <button
+            type="button"
+            aria-label={t("tree.dismissError")}
+            title={t("tree.dismissError")}
+            data-testid="file-tree-error-dismiss"
+            onClick={() => setTreeError(null)}
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      )}
       {/* Scrollable viewport. ``min-h-0 flex-1`` lets it claim the
           flex-remaining height inside the rail; ``overflow-y-auto``
           puts the scrollbar HERE, on the wrapper. react-arborist's

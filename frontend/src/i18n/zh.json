@@ -443,7 +443,12 @@
     "tabTags": "标签",
     "tabTemplates": "模板",
     "templatesEmptyHint": "还没有模板。点上方 + 新建一个 —— 模板就是用来作为新文档骨架的笔记。",
-    "newNoteHint": "新建文档(Shift+ 单击 = 快速 inline)"
+    "newNoteHint": "新建文档(Shift+ 单击 = 快速 inline)",
+    "createFailed": "新建失败：{{detail}}",
+    "renameFailed": "重命名失败：{{detail}}",
+    "moveFailed": "移动失败：{{detail}}",
+    "deleteFailed": "移到垃圾桶失败：{{detail}}",
+    "dismissError": "关闭"
   },
   "templates": {
     "dialogTitle": "模板",

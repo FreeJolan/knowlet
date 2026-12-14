@@ -362,7 +362,12 @@
     "tabTags": "Tags",
     "tabTemplates": "Templates",
     "templatesEmptyHint": "No templates yet. Use the + above to create one — they're notes used as scaffolds for new documents.",
-    "newNoteHint": "Create a new document (Shift+click for quick inline)"
+    "newNoteHint": "Create a new document (Shift+click for quick inline)",
+    "createFailed": "Couldn't create: {{detail}}",
+    "renameFailed": "Couldn't rename: {{detail}}",
+    "moveFailed": "Couldn't move: {{detail}}",
+    "deleteFailed": "Couldn't move to trash: {{detail}}",
+    "dismissError": "Dismiss"
   },
   "quickActions": {
     "title": "Quick actions",
