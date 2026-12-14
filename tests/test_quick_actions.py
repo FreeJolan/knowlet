@@ -321,6 +321,21 @@ def test_endpoint_unknown_kind_rejected(tmp_path: Path):
     assert "kind" in r.json()["detail"]
 
 
+def test_endpoint_folder_trailing_slash_saves_and_bad_folder_is_400(tmp_path: Path):
+    # Used to be a bare 500: CreateNoteParams' ValidationError escaped.
+    client, _, _ = _client_with_stub(tmp_path, StubLLM([]))
+    r = client.post("/api/quick-actions", json=_make_action(folder="journal/"))
+    assert r.status_code == 200, r.text
+    created = r.json()
+    assert created["params"]["folder"] == "journal"
+    for bad in ("/journal", "a//b"):
+        r = client.post("/api/quick-actions", json=_make_action(folder=bad))
+        assert r.status_code == 400, (bad, r.text)
+        assert "folder" in r.json()["detail"]
+        r = client.put(f"/api/quick-actions/{created['id']}", json=_make_action(folder=bad))
+        assert r.status_code == 400, (bad, r.text)
+
+
 def test_endpoint_run_404_when_action_missing(tmp_path: Path):
     client, _, _ = _client_with_stub(tmp_path, StubLLM([]))
     r = client.post("/api/quick-actions/nope/run")

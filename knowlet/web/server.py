@@ -28,7 +28,7 @@ from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFi
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
 from knowlet import __version__
@@ -5310,7 +5310,22 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         Pydantic model. Raises 400 on invalid `kind` / missing fields."""
         kind = payload.params.get("kind")
         if kind == "create_note":
-            params: CreateNoteParams = CreateNoteParams.model_validate(payload.params)
+            raw = dict(payload.params)
+            folder = raw.get("folder")
+            if isinstance(folder, str):
+                # "journal/" names the folder journal; the validator
+                # would reject its empty last segment.
+                raw["folder"] = folder.rstrip("/")
+            try:
+                params: CreateNoteParams = CreateNoteParams.model_validate(raw)
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="; ".join(
+                        f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                        for err in exc.errors()
+                    ),
+                ) from exc
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
