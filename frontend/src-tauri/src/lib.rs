@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod backend_port;
 pub mod recent_vaults;
 
 use std::ffi::OsString;
@@ -12,6 +13,7 @@ use backend::{
     repo_root_from_manifest, resolve_backend_program, resolve_frontend_dist, validate_vault_dir,
     BackendProcess, NewVaultPreview, BACKEND_BIN_ENV, VAULT_ENV,
 };
+use backend_port::{load_preferred_port, save_preferred_port, should_persist_port};
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, Submenu};
@@ -42,6 +44,7 @@ const EVENT_VAULT_SWITCH_START: &str = "knowlet-vault-switch-start";
 const EVENT_VAULT_SWITCH_END: &str = "knowlet-vault-switch-end";
 const DESKTOP_DATA_SCOPE_ENV: &str = "KNOWLET_DESKTOP_DATA_SCOPE";
 const RECENT_VAULTS_FILENAME: &str = "recent-vaults.json";
+const BACKEND_PORT_FILENAME: &str = "backend-port.json";
 const WINDOW_STATE_FILENAME: &str = ".window-state.json";
 const DRIVE_ACCOUNT_VAULT_DIR: &str = "drive-account-vault";
 /// A new window stays hidden until its first page load finishes; a load that
@@ -442,6 +445,8 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|err| format!("failed to resolve desktop config directory: {err}"))?
                 .join(recent_vaults_filename());
+            let backend_port_path = backend_port_path(app.handle())?;
+            let preferred_port = load_preferred_port(&backend_port_path);
 
             let startup_vault =
                 resolve_startup_vault(std::env::var_os(VAULT_ENV), &recent_vaults_path).map_err(
@@ -455,10 +460,11 @@ pub fn run() {
                     .map_err(|err| format!("failed to resolve current executable: {err}"))?;
                 let dev_frontend_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
                 let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
-                BackendProcess::start(vault, frontend_dist)
+                BackendProcess::start(vault, frontend_dist, preferred_port)
             });
             match startup_window {
                 StartupWindow::Main(backend) => {
+                    remember_backend_port(&backend_port_path, preferred_port, backend.port, None);
                     let url = backend.url.clone();
                     *app.state::<DesktopState>()
                         .backend
@@ -811,6 +817,31 @@ fn recent_vaults_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Pa
         .map_err(|err| format!("failed to resolve desktop config directory: {err}"))
 }
 
+fn backend_port_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| {
+            dir.join(scoped_desktop_state_filename(
+                BACKEND_PORT_FILENAME,
+                desktop_data_scope(),
+            ))
+        })
+        .map_err(|err| format!("failed to resolve desktop config directory: {err}"))
+}
+
+/// Best effort, like the recent-vaults record: a failed write only costs the
+/// next launch a stable origin.
+fn remember_backend_port(
+    path: &Path,
+    preferred: Option<u16>,
+    used: u16,
+    held_by_previous_backend: Option<u16>,
+) {
+    if should_persist_port(preferred, used, held_by_previous_backend) {
+        let _ = save_preferred_port(path, used);
+    }
+}
+
 fn drive_account_vault_path<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<PathBuf, String> {
@@ -910,12 +941,13 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
         .vault_switch
         .lock()
         .map_err(|_| "desktop vault switch lock poisoned".to_string())?;
-    let current_vault = state
+    let (current_vault, current_port) = state
         .backend
         .lock()
         .map_err(|_| "desktop backend state lock poisoned".to_string())?
         .as_ref()
-        .map(|backend| backend.vault.clone());
+        .map(|backend| (backend.vault.clone(), backend.port))
+        .unzip();
     if current_vault.as_ref() == Some(&vault) {
         record_vault_as_recent(app, &vault);
         refresh_desktop_menu(app)?;
@@ -939,8 +971,10 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
         .map_err(|err| format!("failed to resolve current executable: {err}"))?;
     let dev_frontend_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
     let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
+    let port_path = backend_port_path(app).ok();
+    let preferred_port = port_path.as_deref().and_then(load_preferred_port);
     emit_vault_switch_start(app, &vault);
-    let backend = match BackendProcess::start(vault.clone(), frontend_dist) {
+    let backend = match BackendProcess::start(vault.clone(), frontend_dist, preferred_port) {
         Ok(backend) => backend,
         Err(err) => {
             emit_vault_switch_end(app);
@@ -951,6 +985,9 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
     if let Err(err) = open_main_window(app, &url) {
         emit_vault_switch_end(app);
         return Err(err);
+    }
+    if let Some(path) = &port_path {
+        remember_backend_port(path, preferred_port, backend.port, current_port);
     }
 
     let previous = state

@@ -478,6 +478,26 @@ pub fn find_available_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Port for one backend start attempt: the install's preferred port while it
+/// is free (it keeps the page origin, and so localStorage, stable), else a
+/// fresh one. A retry means something took the port between the probe and
+/// the backend's bind, so it always gets a fresh port.
+pub fn choose_backend_port(
+    preferred: Option<u16>,
+    attempt: usize,
+    port_is_free: impl FnOnce(u16) -> bool,
+    fresh_port: impl FnOnce() -> Result<u16, String>,
+) -> Result<u16, String> {
+    match preferred {
+        Some(port) if attempt == 1 && port_is_free(port) => Ok(port),
+        _ => fresh_port(),
+    }
+}
+
+pub fn loopback_port_is_free(port: u16) -> bool {
+    TcpListener::bind((LOOPBACK_HOST, port)).is_ok()
+}
+
 pub fn backend_url(port: u16) -> String {
     format!("http://{LOOPBACK_HOST}:{port}")
 }
@@ -600,8 +620,8 @@ fn spawn_backend(
         .map_err(|err| format!("failed to start knowlet backend: {err}"))
 }
 
-/// find_available_port releases the probed port before the sidecar binds it,
-/// so another process can take it in that window; the backend then exits with
+/// The port probe releases the port before the sidecar binds it, so another
+/// process can take it in that window; the backend then exits with
 /// a bind error and a fresh port is worth one more try.
 fn should_retry_backend_start(attempt: usize, exited: bool, log_tail: &str) -> bool {
     attempt < BACKEND_START_ATTEMPTS
@@ -690,13 +710,18 @@ mod process_group {
 
 pub struct BackendProcess {
     child: Option<Child>,
+    pub port: u16,
     pub url: String,
     pub vault: PathBuf,
     pub log_path: PathBuf,
 }
 
 impl BackendProcess {
-    pub fn start(vault: PathBuf, frontend_dist: PathBuf) -> Result<Self, String> {
+    pub fn start(
+        vault: PathBuf,
+        frontend_dist: PathBuf,
+        preferred_port: Option<u16>,
+    ) -> Result<Self, String> {
         let vault = validate_vault_dir(&vault)?;
         let frontend_dist = validate_frontend_dist(&frontend_dist)?;
         let repo_root = repo_root_from_manifest()?;
@@ -708,7 +733,12 @@ impl BackendProcess {
 
         let mut attempt = 1;
         loop {
-            let port = find_available_port()?;
+            let port = choose_backend_port(
+                preferred_port,
+                attempt,
+                loopback_port_is_free,
+                find_available_port,
+            )?;
             let launch_token = new_launch_token();
             let mut child = spawn_backend(
                 &backend_program,
@@ -728,6 +758,7 @@ impl BackendProcess {
                 Ok(()) => {
                     return Ok(Self {
                         child: Some(child),
+                        port,
                         url: backend_url(port),
                         vault,
                         log_path,
@@ -1327,6 +1358,39 @@ mod tests {
             .expect("find_available_port should return a bindable loopback port");
 
         assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn backend_start_prefers_the_remembered_port_while_it_is_free() {
+        let fresh = || Ok(40000);
+
+        assert_eq!(
+            super::choose_backend_port(Some(51234), 1, |_| true, fresh),
+            Ok(51234)
+        );
+        assert_eq!(
+            super::choose_backend_port(Some(51234), 1, |_| false, fresh),
+            Ok(40000)
+        );
+        assert_eq!(
+            super::choose_backend_port(None, 1, |_| true, fresh),
+            Ok(40000)
+        );
+        // A retry means something took the port between probe and bind.
+        assert_eq!(
+            super::choose_backend_port(Some(51234), 2, |_| true, fresh),
+            Ok(40000)
+        );
+    }
+
+    #[test]
+    fn backend_port_probe_sees_a_bound_port_as_taken() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let taken = listener.local_addr().unwrap().port();
+
+        assert!(!super::loopback_port_is_free(taken));
+        drop(listener);
+        assert!(super::loopback_port_is_free(taken));
     }
 
     #[test]
