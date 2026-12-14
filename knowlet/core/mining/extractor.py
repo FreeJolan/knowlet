@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from knowlet.core.drafts import Draft
-from knowlet.core.llm import LLMClient
+from knowlet.core.llm import LLMClient, max_tokens_for_full_text
 from knowlet.core.mining.sources import SourceItem
 from knowlet.core.mining.task import MiningTask
 from knowlet.core.note import new_id
@@ -24,6 +24,9 @@ class ExtractionResult:
     item: SourceItem
     draft: Draft | None
     error: str | None = None
+    # The failure says nothing about the item (provider / network error, a
+    # cut-off or empty reply): it must stay unseen so a later run retries it.
+    retryable: bool = False
 
 
 # M7.3: structure was "summary / key points / why it matters / source".
@@ -169,14 +172,30 @@ def extract_one(
         resp = llm.chat(
             messages=[{"role": "user", "content": user_msg}],
             tools=None,
+            # The default max_tokens (1024) truncates a translated draft,
+            # reasoning tokens included, into unparseable JSON.
+            max_tokens=max_tokens_for_full_text(llm, body_excerpt),
             temperature=0.2,
         )
     except Exception as exc:
-        return ExtractionResult(item=item, draft=None, error=f"LLM error: {exc}")
+        return ExtractionResult(item=item, draft=None, error=f"LLM error: {exc}", retryable=True)
 
+    if getattr(resp, "incomplete", False):
+        reason = getattr(resp, "incomplete_reason", None)
+        if reason == "content_filter":
+            # About the item itself: retrying would be filtered again.
+            return ExtractionResult(item=item, draft=None, error="LLM declined (content filter)")
+        return ExtractionResult(
+            item=item,
+            draft=None,
+            error=f"LLM reply was cut off ({reason or 'incomplete'})",
+            retryable=True,
+        )
     raw = (resp.content or "").strip()
     if not raw:
-        return ExtractionResult(item=item, draft=None, error="LLM returned empty content")
+        return ExtractionResult(
+            item=item, draft=None, error="LLM returned empty content", retryable=True
+        )
     try:
         payload = _parse_json(raw)
     except (json.JSONDecodeError, ValueError) as exc:

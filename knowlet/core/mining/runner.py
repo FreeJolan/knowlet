@@ -311,12 +311,20 @@ def _run_claimed(
             report.errors.append("interrupted: shutting down")
             break
         result = extract_one(task, item, llm, output_language=effective_lang)
+        if result.error and result.retryable:
+            # Provider outage / cut-off reply: the rest of the batch would
+            # fail the same way. Stop and leave this and later items unseen.
+            report.errors.append(
+                f"item {item.item_id!r}: {result.error}; stopped, unprocessed items retry next run"
+            )
+            break
         if result.error:
             if result.error == "empty source content" or "LLM declined" in result.error:
                 report.skipped_empty += 1
             else:
                 report.errors.append(f"item {item.item_id!r}: {result.error}")
-            # Mark even failed ones to avoid loops.
+            # A complete reply that was unusable would fail the same way
+            # again; mark it seen to avoid re-extracting it every run.
         elif result.draft is not None:
             drafts.save(result.draft)
             report.drafts_created += 1
