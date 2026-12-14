@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 
 from knowlet.cli._common import (
     console,
@@ -234,14 +235,16 @@ def sync_vaults(
         raise typer.Exit(code=3) from exc
 
     if json_output:
-        console.print(json.dumps([asdict(vault) for vault in remote_vaults], ensure_ascii=False))
+        # Plain stdout: Rich hard-wraps at 80 columns when piped and eats
+        # `[...]` in names as markup; the desktop launcher parses this.
+        typer.echo(json.dumps([asdict(vault) for vault in remote_vaults], ensure_ascii=False))
         return
     if not remote_vaults:
         console.print("[dim]No remote Knowlet Vaults found in Drive appData.[/dim]")
         return
     for remote in remote_vaults:
         console.print(
-            f"[green]{remote.name}[/green]  {remote.vault_id}  "
+            f"[green]{escape(remote.name)}[/green]  {escape(remote.vault_id)}  "
             f"{remote.updated_at or '(unknown time)'}  {remote.item_count} item(s)"
         )
 
@@ -310,10 +313,10 @@ def sync_restore_vault(
         "skipped_count": report.skipped_count,
     }
     if json_output:
-        console.print(json.dumps(payload, ensure_ascii=False))
+        typer.echo(json.dumps(payload, ensure_ascii=False))  # plain stdout, see sync_vaults
         return
     console.print(
-        f"[green]Restored[/green] {target} "
+        f"[green]Restored[/green] {escape(str(target))} "
         f"({report.materialized_count} item(s), {report.skipped_count} skipped)"
     )
 

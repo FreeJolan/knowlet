@@ -307,3 +307,88 @@ def test_discuss_ambiguous_id_prefix_lists_candidates(tmp_path, monkeypatch):
 
     assert result.exit_code == 2, result.output
     assert a.id in result.output and b.id in result.output
+
+
+# --------------------------------------------------------------- DESK-2 sync --json
+
+
+_REMOTE_NAMES = [
+    "Notes [archive] with a really long name that keeps going past eighty columns",
+    "Work [/dev/null] :fire: another quite long vault name with spaces in it",
+    "  Spaced   out   [bold]vault[/bold]  ",
+]
+
+
+def test_sync_vaults_json_parses_when_piped(tmp_path, monkeypatch):
+    import knowlet.cli.sync as sync_cli
+    import knowlet.core.sync as sync_pkg
+    import knowlet.core.sync.drive_client as drive_client_mod
+    import knowlet.core.sync.vault_registry as registry_mod
+    from knowlet.core.sync.vault_registry import RemoteVaultSummary
+
+    _ready_vault(tmp_path, monkeypatch)
+    # CliRunner's stdout is not a TTY; pin the width Rich falls back to for
+    # pipes so a developer terminal on stdin can't widen it.
+    monkeypatch.setenv("COLUMNS", "80")
+    remote = [
+        RemoteVaultSummary(
+            vault_id=f"vault-{i}-" + "x" * 40,
+            name=name,
+            updated_at="2026-12-01T00:00:00Z",
+            last_device_label="MacBook [Pro]",
+            item_count=i,
+            source="registry",
+        )
+        for i, name in enumerate(_REMOTE_NAMES)
+    ]
+    monkeypatch.setattr(sync_cli, "_load_and_verify_creds", lambda _p: object())
+    monkeypatch.setattr(sync_pkg, "require_google_libs", lambda: None)
+    monkeypatch.setattr(
+        drive_client_mod,
+        "DriveClient",
+        lambda _c: SimpleNamespace(service=lambda: object()),
+    )
+    monkeypatch.setattr(registry_mod, "list_remote_vaults", lambda _s: remote)
+
+    result = runner.invoke(app, ["sync", "vaults", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert [v["name"] for v in payload] == _REMOTE_NAMES
+    assert payload[0]["last_device_label"] == "MacBook [Pro]"
+
+
+def test_sync_restore_vault_json_parses_when_piped(tmp_path, monkeypatch):
+    import knowlet.cli.sync as sync_cli
+    import knowlet.core.sync as sync_pkg
+    import knowlet.core.sync.drive_client as drive_client_mod
+    import knowlet.core.sync.restore as restore_mod
+    import knowlet.core.sync.vault_registry as registry_mod
+    from knowlet.core.sync.credentials import SyncCredentials
+    from knowlet.core.sync.restore import RestoreVaultReport
+
+    _ready_vault(tmp_path / "account", monkeypatch)
+    monkeypatch.setenv("COLUMNS", "80")
+    creds = SyncCredentials(token={"scopes": ["https://www.googleapis.com/auth/drive.file"]})
+    monkeypatch.setattr(sync_cli, "_load_and_verify_creds", lambda _p: creds)
+    monkeypatch.setattr(sync_pkg, "require_google_libs", lambda: None)
+    monkeypatch.setattr(
+        drive_client_mod, "DriveClient", lambda _c: SimpleNamespace(service=lambda: object())
+    )
+    monkeypatch.setattr(
+        restore_mod,
+        "restore_vault_from_drive",
+        lambda _s, *, vault_root: RestoreVaultReport(materialized_count=3, skipped_count=1),
+    )
+    monkeypatch.setattr(registry_mod, "publish_vault_to_registry", lambda _s, *, vault_root: None)
+    dest = tmp_path / "Restored [archive] vault with a long name that wraps past eighty"
+
+    result = runner.invoke(
+        app,
+        ["sync", "restore-vault", "--remote-vault-id", "vault-1", "--to", str(dest), "--json"],
+    )
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    payload = json.loads(result.stdout)
+    assert payload["path"] == str(dest.resolve())
+    assert payload["materialized_count"] == 3
