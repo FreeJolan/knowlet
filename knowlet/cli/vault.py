@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from knowlet.cli._common import console, err_console, resolve_vault_or_die
+from knowlet.cli._sync_marks import mark_dirty
 from knowlet.config import KnowletConfig, config_path, load_config, save_config
 from knowlet.core.i18n import set_language, t
 from knowlet.core.note import Note
@@ -629,6 +630,9 @@ def vault_import(
         f"[bold]{report.target_path}[/bold]"
     )
     if not dry_run:
+        # Same sync trail as the web import; imported attachments are picked
+        # up by the next web session's untracked sweep.
+        mark_dirty(vault.root, report.created_note_ids)
         console.print("[dim]· run `knowlet reindex` to surface the new notes in search[/dim]")
 
 

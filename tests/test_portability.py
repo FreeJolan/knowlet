@@ -434,6 +434,41 @@ def test_cli_merge_of_own_export_adds_no_duplicates_or_templates(
     assert len(ids) == len(set(ids)) == 3
 
 
+def test_cli_merge_queues_new_notes_for_drive_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The web import marks merged notes dirty; the CLI merge must leave the
+    # same sync trail, or the notes wait for the next web session's sweep.
+    from typer.testing import CliRunner
+
+    from knowlet.cli.main import app
+    from knowlet.core.sync.state import SyncStateStore
+    from tests.test_sync_vault_files import _seed_creds
+
+    v = Vault(tmp_path / "v")
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    save_config(v.root, cfg)
+    _seed_creds(v)
+    monkeypatch.setenv("KNOWLET_VAULT", str(v.root))
+    src = tmp_path / "obsidian"
+    src.mkdir()
+    (src / "Quantum entanglement.md").write_text("spooky\n", encoding="utf-8")
+
+    r = CliRunner().invoke(app, ["vault", "import", str(src), "--mode", "merge"])
+    assert r.exit_code == 0, r.output
+
+    [path] = list(v.iter_note_paths())
+    store = SyncStateStore(v.root)
+    try:
+        row = store.get_file_state("note", Note.from_file(path).id)
+    finally:
+        store.close()
+    assert row is not None and row.dirty
+
+
 # ----------------------------------------------------- round-trip
 
 
