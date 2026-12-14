@@ -246,6 +246,40 @@ def test_merge_synthesizes_frontmatter_for_plain_md(tmp_path: Path) -> None:
     assert note.frontmatter_status == "valid"
 
 
+def test_merge_titles_obsidian_notes_from_their_filenames(tmp_path: Path) -> None:
+    # Obsidian keeps the title in the filename ([[Quantum entanglement]]
+    # links resolve by it). Priority: frontmatter title, first H1, stem.
+    v = _seeded_vault(tmp_path)
+    src = tmp_path / "obsidian"
+    src.mkdir()
+    (src / "Quantum entanglement.md").write_text(
+        "Spooky action at a distance.\n\n## Bell tests\n", encoding="utf-8"
+    )
+    (src / "Reading list.md").write_text("---\ntags: [books]\n---\n- Dune\n", encoding="utf-8")
+    (src / "Tagged heading.md").write_text(
+        "---\ntags: [x]\n---\n# Heading wins\n\nbody\n", encoding="utf-8"
+    )
+    (src / "Has title.md").write_text(
+        "---\ntitle: Frontmatter wins\n---\n# Not this\n", encoding="utf-8"
+    )
+    (src / "Broken yaml.md").write_text("---\ntitle: [oops\n---\nbody\n", encoding="utf-8")
+    report = merge_directory(
+        source_dir=src,
+        vault_root=v.root,
+        existing_titles=["alpha", "beta"],
+        dry_run=False,
+    )
+    assert report.notes_created == 5
+    titles = {Note.from_file(p).title for p in (v.notes_dir / "imported").rglob("*.md")}
+    assert titles == {
+        "Quantum entanglement",
+        "Reading list",
+        "Heading wins",
+        "Frontmatter wins",
+        "Broken yaml",
+    }
+
+
 def test_merge_renames_title_collisions(tmp_path: Path) -> None:
     v = _seeded_vault(tmp_path)
     src = tmp_path / "import-src"

@@ -43,7 +43,7 @@ from typing import Literal
 
 from knowlet import __version__
 from knowlet.config import CONFIG_FILENAME, load_config, scrubbed_config_toml
-from knowlet.core.note import Note, is_safe_note_id, new_id
+from knowlet.core.note import Note, _classify_frontmatter, is_safe_note_id, new_id
 from knowlet.core.vault import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -498,13 +498,17 @@ def _load_or_synthesize(src: Path) -> Note:
     # Take ULID from filename if it looks valid, else new.
     stem = src.stem
     note_id = stem if _ULID_RE.match(stem) else new_id()
+    # Title: frontmatter title, else first H1, else the filename — an
+    # Obsidian note's name lives in its filename ([[links]] use it).
+    # ``from_text`` has no path here, so its own fallback is "Untitled".
     if note.frontmatter_status == "valid":
         if note.id_assigned or not is_safe_note_id(note.id):
             note.id = note_id
+        if not _classify_frontmatter(raw)[1].get("title"):
+            note.title = _first_h1(note.body) or stem
         return note
-    # Title: existing if any, otherwise first H1, otherwise filename.
-    title = note.title or _first_h1(raw) or stem
     body = note.body or raw
+    title = _first_h1(body) or stem
     # We deliberately do NOT preserve source mtime in created_at; the
     # synthesized Note uses now_iso() from Note.__init__ defaults so
     # the user can see which notes are "freshly imported".
