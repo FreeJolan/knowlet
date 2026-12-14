@@ -16,10 +16,14 @@
  *    again.
  *  - `registerNoteTitleWriter` — lets the view that owns a note's
  *    metadata take title changes made elsewhere (tree rename).
+ *  - `pendingNoteWrites(id)` — the same "pending write for this note"
+ *    test as a mutation filter, e.g. for a view that must not load the
+ *    note from a cache that predates such a write.
  */
 
 import type {
   MutationCache,
+  MutationFilters,
   MutationKey,
   QueryClient,
 } from "@tanstack/react-query";
@@ -105,6 +109,15 @@ function hasKey(m: AnyMutation, key: MutationKey | undefined): boolean {
     own.length === key.length &&
     own.every((part, i) => part === key[i])
   );
+}
+
+/** Filter for the pending mutations that write `noteId` (same "targets"
+ *  rule as below); for `qc.isMutating` / `useIsMutating`. */
+export function pendingNoteWrites(noteId: string | null): MutationFilters {
+  return {
+    status: "pending",
+    predicate: (m) => noteId !== null && targetsNote(m, noteId),
+  };
 }
 
 /**

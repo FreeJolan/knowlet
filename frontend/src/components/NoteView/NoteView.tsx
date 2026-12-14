@@ -24,6 +24,9 @@
  *     editor has no unsaved input. With unsaved input the editor keeps it;
  *     its next save is based on the old version, so it lands in the 409
  *     path above rather than silently reverting the newer content.
+ *   - Loading a note (first time, or back to it) waits while a write for
+ *     it is still pending: until it lands the cache holds the version it
+ *     replaces.
  *
  * Save triggers:
  *   - onChange  → bodyRef.current = next; mark dirty; scheduleSave (800 ms)
@@ -31,7 +34,12 @@
  *   - noteId change → flushSave for the previous note before remount
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import GithubSlugger from "github-slugger";
 import { Columns2, Eye, Pen, Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -75,6 +83,7 @@ import {
 } from "./unsavedRecovery";
 import { noteTitleClashesIn } from "@/lib/findCollision";
 import {
+  pendingNoteWrites,
   registerNoteTitleWriter,
   waitForPendingNoteMutations,
 } from "@/lib/noteWrites";
@@ -198,6 +207,9 @@ export function NoteView({
     },
     enabled: !!noteId,
   });
+  // A write for `noteId` that hasn't landed yet (queued, in flight, or in
+  // a retry back-off) — see the prime effect below.
+  const writesPending = useIsMutating(pendingNoteWrites(noteId)) > 0;
 
   // ---- Per-note save state, all kept in refs so the editor doesn't
   // re-mount on every keystroke. ----
@@ -820,6 +832,14 @@ export function NoteView({
     const data = note.data;
     if (!data) return;
     if (loadedIdRef.current !== data.id) {
+      // The cache still predates a write for this note that hasn't landed
+      // (e.g. the save flushed when the user switched away moments ago).
+      // Loading it now would show text without that write and base the
+      // next save on the version it replaces — refused as "changed on
+      // disk". Wait: the write updates the cache, and `writesPending`
+      // flipping back re-runs this effect. (Checked live, not from the
+      // render: a remounted view's predecessor flushes after our render.)
+      if (qc.isMutating(pendingNoteWrites(data.id)) > 0) return;
       loadTokenRef.current += 1;
       loadedIdRef.current = data.id;
       bodyRef.current = data.body;
@@ -870,7 +890,7 @@ export function NoteView({
     // old version and is refused, which reloads while keeping that input.
     if (!clean && !converged) return;
     resetToServer(data.id, data);
-  }, [note.data, qc, moveBase, resetToServer]);
+  }, [note.data, writesPending, qc, moveBase, resetToServer]);
 
   // A refused save for this note may have set text aside while another
   // note was open (the flush that runs when switching notes).
@@ -1229,7 +1249,9 @@ export function NoteView({
       </div>
     );
   }
-  if (note.isLoading) {
+  // Not loaded yet, or waiting for a pending write first (prime effect):
+  // no editor to type into a copy that is about to be replaced.
+  if (note.isLoading || (writesPending && loadedIdRef.current !== noteId)) {
     return <div className="p-6 text-sm text-muted-foreground">{t("tree.loading")}</div>;
   }
   if (note.isError && !note.data) {

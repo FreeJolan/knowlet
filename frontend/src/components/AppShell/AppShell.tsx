@@ -24,8 +24,19 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
+import type {
+  ImperativePanelGroupHandle,
+  ImperativePanelHandle,
+} from "react-resizable-panels";
 
 import {
   getDigestStatus,
@@ -561,6 +572,28 @@ export function AppShell() {
   }, [windowWidth]);
   const discussCompactLayout = discussOpen && windowWidth < 900;
   const railVisible = !railCollapsed && !(discussOpen && windowWidth < 900);
+  // The rail panel stays mounted and is collapsed while hidden (see the
+  // panel group's comment). It is collapsible only then, so it can't be
+  // dragged shut; on reappearing it gets its default width back.
+  const railPanelRef = useRef<ImperativePanelHandle>(null);
+  useLayoutEffect(() => {
+    const rail = railPanelRef.current;
+    if (!rail) return;
+    if (railVisible) rail.resize(railSizes.defaultSize);
+    else rail.collapse();
+    // Only on show / hide: a window resize must not undo a dragged width.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [railVisible]);
+  // Discuss' share of the note column. Opening it applies this as the new
+  // panel's default; crossing the breakpoint while it is open keeps the
+  // panel mounted, so the new layout's share is applied explicitly.
+  const discussShare = discussCompactLayout ? 52 : 38;
+  const discussVisible = discussOpen && !!selectedNoteId;
+  const discussGroupRef = useRef<ImperativePanelGroupHandle>(null);
+  useEffect(() => {
+    if (!discussVisible) return;
+    discussGroupRef.current?.setLayout([100 - discussShare, discussShare]);
+  }, [discussVisible, discussShare]);
   // Reserved for Phase 1 B — when a tree mutation is in flight we may want
   // to mark the editor read-only so the user doesn't type into a stale
   // note that's about to be moved out from under them.
@@ -1073,11 +1106,17 @@ export function AppShell() {
           </div>
         </header>
         <div className="min-h-0 flex-1">
-          <ResizablePanelGroup
-            key={railVisible ? "with-right-rail" : "without-right-rail"}
-            direction="horizontal"
-          >
+          {/* Panels that come and go (right rail, Discuss) must not re-key
+           *  their group: a key change remounts NoteView and drops the
+           *  editor's unsaved state, caret and undo history. The rail is
+           *  collapsed rather than unmounted: react-resizable-panels v2
+           *  crashes ("Panel data not found") when a panel leaves in the
+           *  same commit as a sibling's min size forces a resize, which
+           *  hiding the rail below 900 px with Discuss open can do. */}
+          <ResizablePanelGroup direction="horizontal">
             <ResizablePanel
+              id="sidebar"
+              order={1}
               defaultSize={sidebarSizes.defaultSize}
               minSize={sidebarSizes.minSize}
               maxSize={MAX_SIDEBAR_PERCENT}
@@ -1157,6 +1196,8 @@ export function AppShell() {
             </ResizablePanel>
             <ResizableHandle />
             <ResizablePanel
+              id="main"
+              order={2}
               defaultSize={
                 !railVisible
                   ? 100 - sidebarSizes.defaultSize
@@ -1177,89 +1218,101 @@ export function AppShell() {
                   onReorder={tabsApi.reorder}
                 />
                 <div className="min-h-0 flex-1">
-                  {discussOpen && selectedNoteId ? (
-                    <ResizablePanelGroup
-                      key={discussCompactLayout ? "compact-discuss" : "wide-discuss"}
-                      direction="horizontal"
+                  {/* Always this group, so toggling Discuss (⌘J) or
+                   *  crossing the compact breakpoint never moves NoteView
+                   *  in the tree (see the outer group's comment). Adding /
+                   *  removing the Discuss panel is safe here: the only
+                   *  constraint that changes with it is the note panel's
+                   *  min size, which never forces that panel to resize. */}
+                  <ResizablePanelGroup ref={discussGroupRef} direction="horizontal">
+                    <ResizablePanel
+                      id="note"
+                      order={1}
+                      minSize={discussCompactLayout ? 32 : 30}
                     >
-                      <ResizablePanel minSize={discussCompactLayout ? 32 : 30}>
-                        {noteOrDiff}
-                      </ResizablePanel>
-                      <ResizableHandle />
-                      <ResizablePanel
-                        defaultSize={discussCompactLayout ? 52 : 38}
-                        minSize={discussCompactLayout ? 38 : 25}
-                        maxSize={70}
-                      >
-                        <DiscussPane
-                          noteId={selectedNoteId}
-                          noteTitle={selectedNoteTitle}
-                          pendingEdit={
-                            proposedEdit && selectedNoteId === proposedEdit.noteId
-                              ? {
-                                  oldBody: proposedEdit.oldBody,
-                                  newBody: proposedEdit.newBody,
-                                }
-                              : null
-                          }
-                          onClose={() => {
-                            setDiscussOpen(false);
-                            setProposedEdit(null);
-                          }}
-                          onProposeEdit={(p) => {
-                            if (selectedNoteId)
-                              setProposedEdit({ noteId: selectedNoteId, ...p });
-                          }}
-                          onApplyEdit={noteEditAppliedByAi}
-                        />
-                      </ResizablePanel>
-                    </ResizablePanelGroup>
-                  ) : (
-                    noteOrDiff
-                  )}
+                      {noteOrDiff}
+                    </ResizablePanel>
+                    {discussOpen && selectedNoteId && (
+                      <>
+                        <ResizableHandle />
+                        <ResizablePanel
+                          id="discuss"
+                          order={2}
+                          defaultSize={discussShare}
+                          minSize={discussCompactLayout ? 38 : 25}
+                          maxSize={70}
+                        >
+                          <DiscussPane
+                            noteId={selectedNoteId}
+                            noteTitle={selectedNoteTitle}
+                            pendingEdit={
+                              proposedEdit && selectedNoteId === proposedEdit.noteId
+                                ? {
+                                    oldBody: proposedEdit.oldBody,
+                                    newBody: proposedEdit.newBody,
+                                  }
+                                : null
+                            }
+                            onClose={() => {
+                              setDiscussOpen(false);
+                              setProposedEdit(null);
+                            }}
+                            onProposeEdit={(p) => {
+                              if (selectedNoteId)
+                                setProposedEdit({ noteId: selectedNoteId, ...p });
+                            }}
+                            onApplyEdit={noteEditAppliedByAi}
+                          />
+                        </ResizablePanel>
+                      </>
+                    )}
+                  </ResizablePanelGroup>
                 </div>
               </div>
             </ResizablePanel>
-            {railVisible && (
-              <>
-                <ResizableHandle />
-                <ResizablePanel
-                  defaultSize={railSizes.defaultSize}
-                  minSize={railSizes.minSize}
-                  maxSize={MAX_RAIL_PERCENT}
-                >
-                  <RightRail
-                    noteId={selectedNoteId}
-                    noteTitle={selectedNoteTitle}
-                    onOpenSource={(sourceId, line) => {
-                      if (sourceId !== selectedNoteId)
-                        setSelectedNoteId(sourceId);
-                      setPendingHash(null);
-                      setPendingPreserveMode(false);
-                      setPendingLine(line);
-                    }}
-                    onOpenTarget={(targetId) => {
-                      if (targetId !== selectedNoteId)
-                        setSelectedNoteId(targetId);
-                      setPendingHash(null);
-                      setPendingLine(null);
-                      setPendingPreserveMode(false);
-                    }}
-                    onEnterGraphFocus={() => setGraphFocusOpen(true)}
-                    onJumpToHeading={(slug, line) => {
-                      // Outline click → scroll BOTH panes (preview
-                      // anchor + CM line). preserveMode = true tells
-                      // NoteView this is an *intra-note* jump, so it
-                      // should NOT auto-switch from edit / preview to
-                      // split (the user explicitly chose their mode).
-                      setPendingPreserveMode(true);
-                      setPendingHash(slug);
-                      setPendingLine(line);
-                    }}
-                  />
-                </ResizablePanel>
-              </>
-            )}
+            {railVisible && <ResizableHandle />}
+            <ResizablePanel
+              ref={railPanelRef}
+              id="rail"
+              order={3}
+              defaultSize={railVisible ? railSizes.defaultSize : 0}
+              minSize={railSizes.minSize}
+              maxSize={MAX_RAIL_PERCENT}
+              collapsible={!railVisible}
+              collapsedSize={0}
+            >
+              {railVisible && (
+                <RightRail
+                  noteId={selectedNoteId}
+                  noteTitle={selectedNoteTitle}
+                  onOpenSource={(sourceId, line) => {
+                    if (sourceId !== selectedNoteId)
+                      setSelectedNoteId(sourceId);
+                    setPendingHash(null);
+                    setPendingPreserveMode(false);
+                    setPendingLine(line);
+                  }}
+                  onOpenTarget={(targetId) => {
+                    if (targetId !== selectedNoteId)
+                      setSelectedNoteId(targetId);
+                    setPendingHash(null);
+                    setPendingLine(null);
+                    setPendingPreserveMode(false);
+                  }}
+                  onEnterGraphFocus={() => setGraphFocusOpen(true)}
+                  onJumpToHeading={(slug, line) => {
+                    // Outline click → scroll BOTH panes (preview
+                    // anchor + CM line). preserveMode = true tells
+                    // NoteView this is an *intra-note* jump, so it
+                    // should NOT auto-switch from edit / preview to
+                    // split (the user explicitly chose their mode).
+                    setPendingPreserveMode(true);
+                    setPendingHash(slug);
+                    setPendingLine(line);
+                  }}
+                />
+              )}
+            </ResizablePanel>
           </ResizablePanelGroup>
         </div>
       </div>

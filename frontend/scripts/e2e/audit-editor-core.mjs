@@ -2,6 +2,10 @@
  * Regression suite for the 2026-12 editor-core audit batch.
  *
  * Covers:
+ *   - FE1-2  layout changes (⌘J, right-rail toggle, crossing 900 px with
+ *            Discuss open) and switching notes away and back while a save
+ *            is in flight keep the typed text, and the next edit saves
+ *            without a false "changed on disk" conflict
  *   - FE1-3  typing in split mode does not reconfigure CodeMirror (no new
  *            style rules per keystroke)
  *   - FE1-4  an image upload / `/` template insert that finishes after the
@@ -310,6 +314,77 @@ async function extraPage(contextOptions, initScript) {
 try {
   await page.goto(baseURL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
+
+  // ---------------- FE1-2 ----------------
+  await runTest("FE1-2 ⌘J during a save keeps the text and the next edit saves", async () => {
+    try {
+      await typeAcrossDisruption("remount-discuss", async () => {
+        await page.keyboard.press("Meta+j");
+        await discussPane().waitFor({ state: "visible", timeout: 3000 });
+      });
+    } finally {
+      await setDiscussOpen(false);
+    }
+  });
+
+  await runTest("FE1-2 right-rail toggle during a save keeps the text and the next edit saves", async () => {
+    const rail = page.locator('[data-testid="rail-toggle"]');
+    const label = await rail.getAttribute("aria-label");
+    try {
+      await typeAcrossDisruption("remount-rail", () => rail.click());
+    } finally {
+      if ((await rail.getAttribute("aria-label")) !== label) await rail.click();
+    }
+  });
+
+  await runTest("FE1-2 crossing 900 px with Discuss open during a save keeps the text", async () => {
+    await openNote("remount-width");
+    await setDiscussOpen(true);
+    try {
+      const share = () =>
+        discussPane().evaluate((el) => {
+          const group = el.closest("[data-panel-group]");
+          return el.getBoundingClientRect().width / group.getBoundingClientRect().width;
+        });
+      const railWidth = () =>
+        page
+          .locator('[data-panel-id="rail"]')
+          .evaluate((el) => Math.round(el.getBoundingClientRect().width));
+      const wide = await share();
+      assert((await railWidth()) > 200, "rail shown at full width");
+      // 600 px also makes the sidebar's px-anchored min size force a
+      // resize in the same commit that hides the rail.
+      await typeAcrossDisruption("remount-width", async () => {
+        await page.setViewportSize({ width: 600, height: 900 });
+        await sleep(200);
+      });
+      // Narrow layout: rail hidden, Discuss takes the larger share.
+      const narrow = await share();
+      assert(
+        wide < 0.45 && narrow > 0.45,
+        `Discuss share follows the layout — wide ${wide.toFixed(2)}, narrow ${narrow.toFixed(2)}`,
+      );
+      assert((await railWidth()) === 0, "rail hidden in the compact layout");
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await sleep(200);
+      assert((await railWidth()) > 200, "rail back when the window widens again");
+    } finally {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await sleep(200);
+      await setDiscussOpen(false);
+    }
+  });
+
+  await runTest("FE1-2 switching notes away and back during a save keeps the text", async () => {
+    await typeAcrossDisruption("remount-tab", async () => {
+      await treeRow("tab-other").click();
+      await page
+        .locator('[data-testid="note-title"]')
+        .filter({ hasText: "tab-other" })
+        .waitFor({ state: "visible", timeout: 3000 });
+      await treeRow("remount-tab").click();
+    });
+  });
 
   // ---------------- FE1-3 ----------------
   await runTest("FE1-3 typing in split mode adds no CodeMirror style rules", async () => {
