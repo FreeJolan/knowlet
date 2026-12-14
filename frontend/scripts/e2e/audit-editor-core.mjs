@@ -6,6 +6,7 @@
  *            keyCode 229 but isComposing=false (WKWebView)
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
  *            `_templates`
+ *   - FE1-8  adding the first tag / alias keeps the input open
  */
 
 import {
@@ -334,6 +335,53 @@ try {
     assert(note.title === "ime-title", `title not committed — got ${JSON.stringify(note.title)}`);
     await page.keyboard.press("Escape");
     await input.waitFor({ state: "detached", timeout: 2000 });
+  });
+
+  // ---------------- FE1-8 ----------------
+  await runTest("FE1-8 adding the first tag keeps the tag input open", async () => {
+    await openNote("untagged");
+    const id = await noteIdByTitle("untagged");
+    await page.locator('[data-testid="tag-add-button"]').first().click();
+    await page.locator('[data-testid="tag-add-input"]').waitFor({ state: "visible", timeout: 2000 });
+    await page.keyboard.type("first", { delay: 20 });
+    await page.keyboard.press("Enter");
+    await sleep(400);
+    await page.keyboard.type("second", { delay: 20 });
+    await page.keyboard.press("Enter");
+    const saved = await waitForServer(
+      id,
+      (n) => n.tags.length >= 2,
+      4000,
+      "two tags on disk",
+    );
+    assert(
+      JSON.stringify(saved.tags) === JSON.stringify(["first", "second"]),
+      `both tags saved — got ${JSON.stringify(saved.tags)}`,
+    );
+    await page.keyboard.press("Escape");
+  });
+
+  await runTest("FE1-8 adding the first alias keeps the alias input open", async () => {
+    await openNote("unaliased");
+    const id = await noteIdByTitle("unaliased");
+    await page.locator('[data-testid="alias-add-button"]').first().click();
+    await page.locator('[data-testid="alias-add-input"]').waitFor({ state: "visible", timeout: 2000 });
+    await page.keyboard.type("one", { delay: 20 });
+    await page.keyboard.press("Enter");
+    await sleep(400);
+    await page.keyboard.type("two", { delay: 20 });
+    await page.keyboard.press("Enter");
+    const saved = await waitForServer(
+      id,
+      (n) => (n.aliases ?? []).length >= 2,
+      4000,
+      "two aliases on disk",
+    );
+    assert(
+      JSON.stringify(saved.aliases) === JSON.stringify(["one", "two"]),
+      `both aliases saved — got ${JSON.stringify(saved.aliases)}`,
+    );
+    await page.keyboard.press("Escape");
   });
 
   // ---------------- FE1-6 ----------------

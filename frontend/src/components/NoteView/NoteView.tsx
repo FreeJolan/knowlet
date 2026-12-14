@@ -1198,6 +1198,8 @@ export function NoteView({
     );
   }
   if (!note.data) return null;
+  const hasTags = note.data.tags.length > 0;
+  const hasAliases = (note.data.aliases ?? []).length > 0;
 
   return (
     <div className="kn-paper flex h-full flex-col">
@@ -1365,78 +1367,42 @@ export function NoteView({
             onToggle={propsCollapse.toggle}
           />
         </div>
-        {/* Row C — chips: tags │ aliases (only when ≥1 of either) */}
-        {(note.data.tags.length > 0 || (note.data.aliases ?? []).length > 0) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <TagChipStrip
-              tags={note.data.tags}
-              noteId={note.data.id}
-              onAdd={(tag) => addTag(note.data.id, tag)}
-              onRemove={(tag) => removeTag(note.data.id, tag)}
+        {/* Row C — chips: tags │ aliases. With neither, the strips show
+         *  just their add buttons (the discoverable empty state). One
+         *  block in every state: adding the first chip must not remount
+         *  the strip, or its open input closes mid-entry. */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <TagChipStrip
+            tags={note.data.tags}
+            noteId={note.data.id}
+            onAdd={(tag) => addTag(note.data.id, tag)}
+            onRemove={(tag) => removeTag(note.data.id, tag)}
+          />
+          {hasTags === hasAliases && (
+            <span
+              aria-hidden="true"
+              style={{
+                display: "inline-block",
+                width: 1,
+                height: 14,
+                background: "var(--line)",
+                margin: "0 4px",
+              }}
             />
-            {note.data.tags.length > 0 && (note.data.aliases ?? []).length > 0 && (
-              <span
-                aria-hidden="true"
-                style={{
-                  display: "inline-block",
-                  width: 1,
-                  height: 14,
-                  background: "var(--line)",
-                  margin: "0 4px",
-                }}
-              />
-            )}
-            <AliasChipStrip
-              aliases={note.data.aliases ?? []}
-              noteId={note.data.id}
-              onAdd={(alias) => addAlias(note.data.id, alias)}
-              onRemove={(alias) => removeAlias(note.data.id, alias)}
-            />
-          </div>
-        )}
+          )}
+          <AliasChipStrip
+            aliases={note.data.aliases ?? []}
+            noteId={note.data.id}
+            onAdd={(alias) => addAlias(note.data.id, alias)}
+            onRemove={(alias) => removeAlias(note.data.id, alias)}
+          />
+        </div>
         {/* Row D — Properties expanded: only created + full source URL */}
         <PropertiesContent
           collapsed={propsCollapse.collapsed}
           source={note.data.source ?? null}
           createdAt={note.data.created_at}
         />
-        {/* Empty-state affordance: when both tags + aliases are empty,
-         *  give the user discoverable add buttons. Per design these
-         *  could be ghosts in the kicker; for v1 we render them as a
-         *  separate compact row right after kicker so the chip-strip
-         *  state machinery (input edit / IME) can be reused without
-         *  splitting the components. */}
-        {note.data.tags.length === 0 &&
-          (note.data.aliases ?? []).length === 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <TagChipStrip
-                tags={note.data.tags}
-                noteId={note.data.id}
-                onAdd={(tag) => addTag(note.data.id, tag)}
-                onRemove={() => {
-                  /* no-op — empty */
-                }}
-              />
-              <span
-                aria-hidden="true"
-                style={{
-                  display: "inline-block",
-                  width: 1,
-                  height: 14,
-                  background: "var(--line)",
-                  margin: "0 4px",
-                }}
-              />
-              <AliasChipStrip
-                aliases={note.data.aliases ?? []}
-                noteId={note.data.id}
-                onAdd={(alias) => addAlias(note.data.id, alias)}
-                onRemove={() => {
-                  /* no-op — empty */
-                }}
-              />
-            </div>
-          )}
       </header>
       {/* Both panes are ALWAYS mounted — we toggle visibility via the
         * `hidden` class instead of conditionally rendering. Two wins:
