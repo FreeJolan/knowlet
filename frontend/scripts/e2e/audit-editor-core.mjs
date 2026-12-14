@@ -2,6 +2,8 @@
  * Regression suite for the 2026-12 editor-core audit batch.
  *
  * Covers:
+ *   - FE1-3  typing in split mode does not reconfigure CodeMirror (no new
+ *            style rules per keystroke)
  *   - FE1-5  inline-edit inputs ignore the IME Enter that arrives with
  *            keyCode 229 but isComposing=false (WKWebView)
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
@@ -305,6 +307,44 @@ async function extraPage(contextOptions, initScript) {
 try {
   await page.goto(baseURL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
+
+  // ---------------- FE1-3 ----------------
+  await runTest("FE1-3 typing in split mode adds no CodeMirror style rules", async () => {
+    await openNote("split-typing");
+    await page.locator('button[data-mode="split"]').click();
+    await caretToEnd();
+    // Warm up: the first keystrokes may mount lazily-used styles.
+    await page.keyboard.type(" warm", { delay: 15 });
+    await sleep(400);
+    const measure = () =>
+      page.evaluate(() => {
+        let rules = 0;
+        for (const s of document.styleSheets) {
+          try {
+            rules += s.cssRules.length;
+          } catch {
+            // cross-origin sheet
+          }
+        }
+        for (const s of document.adoptedStyleSheets ?? []) rules += s.cssRules.length;
+        const ed = document.querySelector('[data-testid="markdown-editor"] .cm-editor');
+        const themeClasses = [...(ed?.classList ?? [])].filter((c) => c.startsWith("ͼ"));
+        return { rules, themeClasses: themeClasses.length };
+      });
+    const before = await measure();
+    await page.keyboard.type(" split-mode-typing-0123456789-abcdefghij", { delay: 15 });
+    await sleep(600);
+    const after = await measure();
+    assert(
+      after.rules === before.rules,
+      `CSS rule count stable while typing — before ${before.rules}, after ${after.rules}`,
+    );
+    assert(
+      after.themeClasses === before.themeClasses,
+      `editor theme classes stable — before ${before.themeClasses}, after ${after.themeClasses}`,
+    );
+    await page.locator('button[data-mode="edit"]').click();
+  });
 
   // ---------------- FE1-5 ----------------
   await runTest("FE1-5 an IME Enter with keyCode 229 does not commit a title edit", async () => {

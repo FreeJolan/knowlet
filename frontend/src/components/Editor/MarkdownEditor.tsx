@@ -23,7 +23,7 @@ import { languages } from "@codemirror/language-data";
 import { EditorSelection, type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TemplateSummary } from "@/api/client";
 import type { TreeFolder } from "@/api/types";
@@ -124,6 +124,16 @@ const paperTheme = EditorView.theme({
   },
 });
 
+// Module constant: @uiw/react-codemirror reconfigures the whole editor
+// whenever this object's identity changes (and each reconfigure mounts a
+// fresh theme style module that is never removed).
+const BASIC_SETUP = {
+  lineNumbers: false,
+  foldGutter: false,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+};
+
 type Props = {
   /**
    * Seeds the editor doc on mount. Updates to this prop AFTER mount are
@@ -186,6 +196,7 @@ export function MarkdownEditor({
   // live editor); their callbacks read the latest props through this
   // ref so e.g. `{{title}}` substitution sees a title renamed in place.
   const latest = useRef({
+    onChange,
     getTree,
     getNoteBody,
     getTemplates,
@@ -195,6 +206,7 @@ export function MarkdownEditor({
   });
   useLayoutEffect(() => {
     latest.current = {
+      onChange,
       getTree,
       getNoteBody,
       getTemplates,
@@ -203,6 +215,13 @@ export function MarkdownEditor({
       templateSlashLabels,
     };
   });
+  // Stable identity for the same reason as BASIC_SETUP: `onChange` is a
+  // reconfigure trigger in @uiw/react-codemirror, and the parent's
+  // handler changes on most of its renders.
+  const handleChange = useCallback(
+    (next: string) => latest.current.onChange(next),
+    [],
+  );
 
   const extensions = useMemo<Extension[]>(() => {
     // Collect all our domain completion sources into a single
@@ -272,15 +291,10 @@ export function MarkdownEditor({
       // Constant for the lifetime of this mount, so react-codemirror's
       // value-sync effect never pushes text back into the editor.
       value={seed}
-      onChange={onChange}
+      onChange={handleChange}
       onBlur={onBlur}
       extensions={extensions}
-      basicSetup={{
-        lineNumbers: false,
-        foldGutter: false,
-        highlightActiveLine: false,
-        highlightActiveLineGutter: false,
-      }}
+      basicSetup={BASIC_SETUP}
       readOnly={readOnly ?? false}
       theme="none"
       style={{ height: "100%" }}
