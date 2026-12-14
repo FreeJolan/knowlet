@@ -146,8 +146,13 @@ def quiz_run(
         score, reason, missing = grade_answer(llm, q, answer)
         q.user_answer = answer
         q.ai_score = score
+        q.grading_failed = score is None
         q.ai_reason = reason
         q.ai_missing = missing
+        if score is None:
+            console.print(f"[yellow]not graded[/yellow] · {reason}")
+            console.print(f"[dim]reference:[/dim] {q.reference_answer}")
+            continue
         color = "green" if score >= 4 else ("yellow" if score >= 3 else "red")
         console.print(f"[{color}]score: {score}/5[/{color}] · {escape(reason)}")
         if missing:

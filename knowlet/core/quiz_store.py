@@ -163,6 +163,7 @@ def _session_from_json(payload: dict[str, Any]) -> QuizSession:
             user_disagrees=bool(q.get("user_disagrees", False)),
             user_disagree_reason=str(q.get("user_disagree_reason") or ""),
             card_id_after_reflux=q.get("card_id_after_reflux"),
+            grading_failed=bool(q.get("grading_failed", False)),
         )
         for q in (payload.get("questions") or [])
     ]

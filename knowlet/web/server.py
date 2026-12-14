@@ -788,6 +788,7 @@ class QuizQuestionPayload(BaseModel):
     user_disagrees: bool = False
     user_disagree_reason: str = ""
     card_id_after_reflux: str | None = None
+    grading_failed: bool = False
 
 
 class QuizSessionPayload(BaseModel):
@@ -6007,6 +6008,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     user_disagrees=q.user_disagrees,
                     user_disagree_reason=q.user_disagree_reason,
                     card_id_after_reflux=q.card_id_after_reflux,
+                    grading_failed=q.grading_failed,
                 )
                 for q in session.questions
             ],
@@ -6171,6 +6173,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         score, reason, missing = grade_answer(runtime.llm, q, req.user_answer)
         q.user_answer = req.user_answer
         q.ai_score = score
+        q.grading_failed = score is None
         q.ai_reason = reason
         q.ai_missing = missing
         store.save(session)
