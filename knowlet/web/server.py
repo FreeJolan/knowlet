@@ -3298,10 +3298,20 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 runtime.user_profile = read_profile(runtime.vault.profile_path)
 
     def _materialize_drive_file(drive_file_id: str, brief: Any) -> str | None:
-        """#119 — pull a Drive file we've never seen, place it in
-        the local vault, write the sync_state row + index. Returns
-        the note id (or attachment filename, #121) on success, None
-        if anything broke (caller logs)."""
+        """#119 — pull a Drive file into the local vault, write the
+        sync_state row + index. Returns the note id (or attachment /
+        vault-file id, #121) when the local copy was written, None
+        when nothing was written (caller logs failures).
+
+        Never silently replaces local work: the row is re-read right
+        before writing, so a copy that turned dirty, is bound to a
+        different Drive file, or is pending deletion is left alone. A
+        local copy with no row at all (e.g. after a disconnect wiped
+        sync_state) is adopted when it matches Drive, and otherwise
+        queued for a first push, which reconciles it with this Drive
+        copy (conflict for notes, backed-up last-writer-wins for other
+        files). Any other overwrite backs the local file up first."""
+        from knowlet.core.backups import BackupStore
         from knowlet.core.note import Note, now_iso
         from knowlet.core.sync.credentials import (
             credentials_path,
@@ -3327,8 +3337,6 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         creds = load_credentials(credentials_path(vault.root))
         if creds is None:
             return None
-        service = DriveClient(creds).service()
-        body = download_file(service, drive_file_id)
         parsed = appdata_entity_from_drive_name(
             str(brief.name or ""),
             vault_root=vault.root,
@@ -3337,33 +3345,80 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         if parsed is None:
             return None
         entity_type, entity_id = parsed
-        if entity_type in SYNCABLE_VAULT_FILE_ENTITY_TYPES:
-            target = resolve_syncable_vault_file_path(vault.root, entity_type, entity_id)
-            if target is None:
-                return None
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(target)
-            if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
-                from knowlet.config import apply_synced_config_snapshot
+        service = DriveClient(creds).service()
+        body = download_file(service, drive_file_id)
 
-                apply_synced_config_snapshot(vault.root)
-            _refresh_after_vault_file_pulled(entity_type, target)
+        def _record(dirty: bool = False, bound: bool = True) -> None:
             store = SyncStateStore(vault.root)
             try:
                 store.upsert_file_state(
                     FileState(
                         entity_type=entity_type,
                         entity_id=entity_id,
-                        drive_file_id=drive_file_id,
-                        last_known_etag=brief.head_revision_id,
-                        last_synced_at=now_iso(),
-                        dirty=False,
+                        drive_file_id=drive_file_id if bound else None,
+                        last_known_etag=brief.head_revision_id if bound else None,
+                        last_synced_at=now_iso() if bound else None,
+                        dirty=dirty,
                     )
                 )
             finally:
                 store.close()
+
+        def _may_write(local_exists: bool, same_as_drive: Callable[[], bool]) -> bool:
+            """Decide against the row as it is now (the scan listed rows
+            before downloading). Adopts / queues untracked local copies."""
+            store = SyncStateStore(vault.root)
+            try:
+                row = store.get_file_state(entity_type, entity_id)
+            finally:
+                store.close()
+            if row is not None:
+                return (
+                    not row.dirty
+                    and row.delete_intent is None
+                    and row.drive_file_id == drive_file_id
+                )
+            if not local_exists:
+                return True
+            if same_as_drive():
+                _record()
+            else:
+                log.warning(
+                    "sync: local %s %s differs from untracked Drive copy %s; "
+                    "queued for first push instead of overwriting it",
+                    entity_type,
+                    entity_id,
+                    drive_file_id,
+                )
+                _record(dirty=True, bound=False)
+            return False
+
+        def _replace_file(target: Path) -> None:
+            if (
+                target.exists()
+                and BackupStore(vault.root).backup_before_overwrite(entity_type, entity_id, target)
+                is None
+            ):
+                raise OSError(f"could not back up {target}; not replacing it with Drive's copy")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + ".tmp")
+            tmp.write_bytes(body)
+            tmp.replace(target)
+
+        if entity_type in SYNCABLE_VAULT_FILE_ENTITY_TYPES:
+            resolved = resolve_syncable_vault_file_path(vault.root, entity_type, entity_id)
+            if resolved is None:
+                return None
+            vault_file: Path = resolved
+            if not _may_write(vault_file.exists(), lambda: vault_file.read_bytes() == body):
+                return None
+            _replace_file(vault_file)
+            if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
+                from knowlet.config import apply_synced_config_snapshot
+
+                apply_synced_config_snapshot(vault.root)
+            _refresh_after_vault_file_pulled(entity_type, vault_file)
+            _record()
             return entity_id
         # #121 — non-markdown files are attachments. Recognized by
         # filename extension since the appData folder is flat and
@@ -3372,26 +3427,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         if entity_type == ATTACHMENT_ENTITY_TYPE:
             if entity_id in {"", ".", ".."} or Path(entity_id).name != entity_id:
                 return None
-            att_dir = runtime.vault.attachments_dir
-            att_dir.mkdir(parents=True, exist_ok=True)
-            target = att_dir / entity_id
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(target)
-            store = SyncStateStore(vault.root)
-            try:
-                store.upsert_file_state(
-                    FileState(
-                        entity_type=ATTACHMENT_ENTITY_TYPE,
-                        entity_id=entity_id,
-                        drive_file_id=drive_file_id,
-                        last_known_etag=brief.head_revision_id,
-                        last_synced_at=now_iso(),
-                        dirty=False,
-                    )
-                )
-            finally:
-                store.close()
+            target = runtime.vault.attachments_dir / entity_id
+            if not _may_write(target.exists(), lambda: target.read_bytes() == body):
+                return None
+            _replace_file(target)
+            _record()
             return entity_id
         if entity_type != NOTE_ENTITY_TYPE:
             return None
@@ -3414,40 +3454,60 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         # external input.
         if not is_safe_note_id(note.id):
             return None
+        entity_id = note.id
+        local_path = _resolve_note_local_path(note.id)
+        if local_path is None:
+            # Not indexed (yet): still never clobber a file already there.
+            with suppress(ValueError):
+                candidate = runtime.vault.resolve_note_path_from_index(
+                    f"{note.folder}/{note.filename}" if note.folder else note.filename
+                )
+                if candidate.exists():
+                    local_path = candidate
+
+        def _same_note() -> bool:
+            assert local_path is not None
+            try:
+                local = Note.from_file(local_path)
+            except (OSError, UnicodeDecodeError):
+                return False
+            return _same_note_content(local, note)
+
+        if not _may_write(local_path is not None, _same_note):
+            return None
         # Place into the vault honoring the ``folder`` frontmatter
-        # field (#120). None → root.
+        # field (#120). None → root. write_note backs up a file it
+        # replaces.
         folder = note.folder
         try:
-            written = runtime.vault.write_note(note, folder=folder)
+            runtime.vault.write_note(note, folder=folder)
         except ValueError:
             # Folder escaped vault root or similar — fall back to root.
             note.folder = None
-            written = runtime.vault.write_note(note)
+            runtime.vault.write_note(note)
         # Update sync_state so future preflights treat this as
         # tracked. last_known_etag from the brief (cheap; we just
         # fetched the file so we know its head).
-        store = SyncStateStore(vault.root)
-        try:
-            store.upsert_file_state(
-                FileState(
-                    entity_type=NOTE_ENTITY_TYPE,
-                    entity_id=note.id,
-                    drive_file_id=drive_file_id,
-                    last_known_etag=brief.head_revision_id,
-                    last_synced_at=now_iso(),
-                    dirty=False,
-                )
-            )
-        finally:
-            store.close()
+        _record()
         runtime.index.upsert_note(
             note,
             chunk_size=runtime.config.retrieval.chunk_size,
             chunk_overlap=runtime.config.retrieval.chunk_overlap,
         )
-        # Note: written is the path on disk; not needed to return.
-        del written
         return note.id
+
+    def _same_note_content(a: Note, b: Note) -> bool:
+        """Same user-visible note, ignoring bookkeeping (timestamps,
+        schema version, folder hint) that differs between devices."""
+        return (
+            a.title == b.title
+            and a.body == b.body
+            and list(a.tags) == list(b.tags)
+            and list(a.aliases) == list(b.aliases)
+            and a.status == b.status
+            and a.kind == b.kind
+            and a.source == b.source
+        )
 
     def _trash_local_for_drive_deleted(note_id: str) -> None:
         """#119 — Drive removed this note (another device deleted +

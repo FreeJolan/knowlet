@@ -571,3 +571,138 @@ def test_first_push_attachment_adopts_existing_same_name_copy(
     assert drive.uploads == []
     row = _row(vault.root, ATTACHMENT_ENTITY_TYPE, "01ATT.png")
     assert row is not None and row.drive_file_id == "DRIVE-ATT" and row.dirty is False
+
+
+# ------------------------------------------------------------------
+# SYNC-1 — preflight must not materialize over tracked / edited entities
+# ------------------------------------------------------------------
+
+
+class _ListingService:
+    def __init__(self, files: list[dict[str, str]]) -> None:
+        self._files = files
+
+    def files(self) -> _ListingService:
+        return self
+
+    def list(self, **_kw: Any) -> _ListingService:
+        return self
+
+    def execute(self) -> dict[str, Any]:
+        return {"files": self._files}
+
+
+def _scan(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    files: list[dict[str, str]],
+    state: SyncStateStore,
+    materialized: list[str],
+) -> Any:
+    from knowlet.core.sync.preflight import preflight_scan
+
+    monkeypatch.setattr(
+        "knowlet.core.sync.preflight._maybe_heartbeat_pass",
+        lambda **_kw: _ListingService(files),
+    )
+    return preflight_scan(
+        vault_root=root,
+        state_store=state,
+        note_meta_lookup=lambda _id: None,
+        note_path_lookup=lambda _id: None,
+        auto_pull_service_factory=lambda: object(),
+        materialize_drive_file=lambda fid, _brief: materialized.append(fid) or fid,
+        delete_local_vault_file_for_drive_deleted=lambda _t, _i: None,
+    )
+
+
+def test_preflight_pass_b_skips_copies_of_any_tracked_entity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import ATTACHMENT_ENTITY_TYPE
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE, FAVORITES_ENTITY_TYPE
+
+    _seed_creds(tmp_path)
+    _upsert(
+        tmp_path,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD-A",
+        etag="rev-1",
+    )
+    _upsert(tmp_path, entity_type=FAVORITES_ENTITY_TYPE, entity_id="favorites.json", dirty=True)
+    _upsert(
+        tmp_path,
+        entity_type=ATTACHMENT_ENTITY_TYPE,
+        entity_id="01ATT.png",
+        drive_file_id="DRIVE-ATT-A",
+        etag="rev-1",
+    )
+
+    def entry(fid: str, entity_type: str, entity_id: str, rev: str = "rev-1") -> dict[str, str]:
+        return {
+            "id": fid,
+            "name": drive_appdata_name(entity_type, entity_id, vault_root=tmp_path),
+            "headRevisionId": rev,
+        }
+
+    files = [
+        entry("DRIVE-CARD-A", CARD_ENTITY_TYPE, "01CARD.json"),
+        entry("DRIVE-CARD-B", CARD_ENTITY_TYPE, "01CARD.json"),
+        entry("DRIVE-FAV", FAVORITES_ENTITY_TYPE, "favorites.json"),
+        entry("DRIVE-ATT-A", ATTACHMENT_ENTITY_TYPE, "01ATT.png"),
+        entry("DRIVE-ATT-B", ATTACHMENT_ENTITY_TYPE, "01ATT.png"),
+        entry("DRIVE-NEW-CARD", CARD_ENTITY_TYPE, "01NEW.json"),
+    ]
+    materialized: list[str] = []
+    state = SyncStateStore(tmp_path)
+    try:
+        report = _scan(monkeypatch, tmp_path, files, state, materialized)
+    finally:
+        state.close()
+
+    assert materialized == ["DRIVE-NEW-CARD"]
+    assert report.cloned_from_drive_ids == ["DRIVE-NEW-CARD"]
+
+
+def test_preflight_vault_file_pass_rechecks_row_before_pulling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The scan lists rows once; a save made while it runs flips the row
+    dirty. The pull must look at the row as it is now."""
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    _seed_creds(tmp_path)
+    _upsert(
+        tmp_path,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD",
+        etag="rev-1",
+    )
+    files = [
+        {
+            "id": "DRIVE-CARD",
+            "name": drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=tmp_path),
+            "headRevisionId": "rev-2",
+        }
+    ]
+    state = SyncStateStore(tmp_path)
+    snapshot = state.list_all_files()
+    # The card is edited after the scan took its row snapshot.
+    _upsert(
+        tmp_path,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD",
+        etag="rev-1",
+        dirty=True,
+    )
+    monkeypatch.setattr(state, "list_all_files", lambda: snapshot)
+    materialized: list[str] = []
+    try:
+        _scan(monkeypatch, tmp_path, files, state, materialized)
+    finally:
+        state.close()
+
+    assert materialized == [], "a row that turned dirty mid-scan must not be pulled over"

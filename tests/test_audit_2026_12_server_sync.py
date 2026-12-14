@@ -245,3 +245,137 @@ def test_drainer_pulled_config_snapshot_refreshes_live_settings(tmp_path: Path) 
     )
 
     assert runtime.llm.cfg.model == "pulled-model"
+
+
+# ------------------------------------------------------------------
+# SYNC-1 — reconnect must not overwrite local edits with Drive copies
+# ------------------------------------------------------------------
+
+
+def _seed_note(app: Any, *, title: str, body: str) -> Any:
+    from knowlet.core.note import Note, new_id
+
+    runtime = app.state.web_state.runtime
+    note = Note(id=new_id(), title=title, body=body)
+    runtime.vault.write_note(note)
+    runtime.index.upsert_note(note, chunk_size=400, chunk_overlap=40)
+    return note
+
+
+def test_reconnect_preflight_keeps_locally_edited_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Disconnect wiped the rows; the card was edited offline; Drive still
+    has the older copy. Preflight runs before the drainer's sweep."""
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    _app_obj, client, v = _app(tmp_path)
+    _connect(v)
+    drive = _FakeDrive()
+    drive.install(monkeypatch)
+    card = v.cards_dir / "01CARD.json"
+    card.write_text('{"front": "edited offline"}', encoding="utf-8")
+    drive.put(
+        "DRIVE-CARD",
+        drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=v.root),
+        b'{"front": "old"}',
+        "rev-1",
+    )
+
+    assert client.post("/api/sync/preflight").status_code == 200
+
+    assert card.read_text(encoding="utf-8") == '{"front": "edited offline"}'
+    row = _row(v, CARD_ENTITY_TYPE, "01CARD.json")
+    # Queued for a first push, which settles against the Drive copy.
+    assert row is not None and row.dirty is True and row.drive_file_id is None
+
+
+def test_reconnect_preflight_keeps_locally_edited_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note
+
+    app, client, v = _app(tmp_path)
+    _connect(v)
+    drive = _FakeDrive()
+    drive.install(monkeypatch)
+    note = _seed_note(app, title="Plan", body="edited offline")
+    path = v.notes_dir / f"{note.id}.md"
+    before = path.read_bytes()
+    remote = Note(id=note.id, title="Plan", body="old body", created_at=note.created_at)
+    drive.put(
+        "DRIVE-NOTE",
+        drive_appdata_name("note", f"{note.id}.md", vault_root=v.root),
+        remote.to_markdown().encode("utf-8"),
+        "rev-1",
+    )
+
+    assert client.post("/api/sync/preflight").status_code == 200
+
+    assert path.read_bytes() == before
+    row = _row(v, "note", note.id)
+    # The first push compares against the Drive copy and raises a conflict.
+    assert row is not None and row.dirty is True and row.drive_file_id is None
+
+
+def test_reconnect_preflight_adopts_identical_note_without_rewriting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note
+
+    app, client, v = _app(tmp_path)
+    _connect(v)
+    drive = _FakeDrive()
+    drive.install(monkeypatch)
+    note = _seed_note(app, title="Same", body="same body")
+    path = v.notes_dir / f"{note.id}.md"
+    before = path.read_bytes()
+    # Same content; only bookkeeping frontmatter differs.
+    remote = Note(
+        id=note.id,
+        title="Same",
+        body="same body",
+        created_at="2020-01-01T00:00:00Z",
+        updated_at="2020-01-01T00:00:00Z",
+    )
+    drive.put(
+        "DRIVE-NOTE",
+        drive_appdata_name("note", f"{note.id}.md", vault_root=v.root),
+        remote.to_markdown().encode("utf-8"),
+        "rev-9",
+    )
+
+    assert client.post("/api/sync/preflight").status_code == 200
+
+    assert path.read_bytes() == before
+    row = _row(v, "note", note.id)
+    assert row is not None
+    assert (row.drive_file_id, row.last_known_etag, row.dirty) == ("DRIVE-NOTE", "rev-9", False)
+
+
+def test_preflight_pull_of_clean_vault_file_backs_up_local_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    _app_obj, client, v = _app(tmp_path)
+    _connect(v)
+    drive = _FakeDrive()
+    drive.install(monkeypatch)
+    card = v.cards_dir / "01CARD.json"
+    card.write_text('{"front": "local v1"}', encoding="utf-8")
+    _track(v, CARD_ENTITY_TYPE, "01CARD.json", drive_file_id="DRIVE-CARD", etag="rev-1")
+    drive.put(
+        "DRIVE-CARD",
+        drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=v.root),
+        b'{"front": "remote v2"}',
+        "rev-2",
+    )
+
+    assert client.post("/api/sync/preflight").status_code == 200
+
+    assert card.read_text(encoding="utf-8") == '{"front": "remote v2"}'
+    backups = BackupStore(v.root).list_backups(
+        entity_type=CARD_ENTITY_TYPE, entity_id="01CARD.json"
+    )
+    assert [b.path.read_bytes() for b in backups] == [b'{"front": "local v1"}']
