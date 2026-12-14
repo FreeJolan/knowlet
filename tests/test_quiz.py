@@ -183,11 +183,12 @@ def test_grade_answer_clamps_out_of_range_score():
 
 
 def test_grade_answer_degrades_on_malformed_json():
-    """Malformed grading output → score=3 + reason flags the failure.
-    Lets the quiz finish rather than crashing mid-loop."""
+    """Malformed grading output → no score + reason flags the failure.
+    Lets the quiz finish rather than crashing mid-loop, without counting
+    the ungraded answer as correct."""
     llm = _StubLLM("not even close to json")
     score, reason, _missing = grade_answer(llm, _q(), "ans")
-    assert score == PASS_QUESTION_SCORE
+    assert score is None
     assert "grading failed" in reason.lower()
 
 
@@ -197,14 +198,15 @@ def test_grade_answer_degrades_on_llm_exception():
             raise RuntimeError("boom")
 
     score, reason, _missing = grade_answer(BlowsUp(), _q(), "ans")
-    assert score == PASS_QUESTION_SCORE
+    assert score is None
     assert "boom" in reason
 
 
 def test_grade_answer_handles_non_int_score():
     llm = _StubLLM('{"score": "four", "reason": "...", "missing": []}')
-    score, _, _ = grade_answer(llm, _q(), "ans")
-    assert score == PASS_QUESTION_SCORE  # safe-default when score isn't an int
+    score, reason, _ = grade_answer(llm, _q(), "ans")
+    assert score is None  # ungraded, not a free pass
+    assert "grading failed" in reason.lower()
 
 
 # -------------------------------------------------- aggregate_score

@@ -135,7 +135,9 @@
     "bodyLabel": "Body",
     "editCancel": "Cancel",
     "editSave": "Save as draft",
-    "editSaveApprove": "Save & Approve"
+    "editSaveApprove": "Save & Approve",
+    "editSaveFailed": "Could not save the draft: {{detail}}",
+    "editApproveFailed": "Could not approve the draft: {{detail}}"
   },
   "digest": {
     "title": "Digest",
@@ -360,7 +362,12 @@
     "tabTags": "Tags",
     "tabTemplates": "Templates",
     "templatesEmptyHint": "No templates yet. Use the + above to create one — they're notes used as scaffolds for new documents.",
-    "newNoteHint": "Create a new document (Shift+click for quick inline)"
+    "newNoteHint": "Create a new document (Shift+click for quick inline)",
+    "createFailed": "Couldn't create: {{detail}}",
+    "renameFailed": "Couldn't rename: {{detail}}",
+    "moveFailed": "Couldn't move: {{detail}}",
+    "deleteFailed": "Couldn't move to trash: {{detail}}",
+    "dismissError": "Dismiss"
   },
   "quickActions": {
     "title": "Quick actions",
@@ -369,11 +376,14 @@
     "emptyTitle": "No quick actions yet.",
     "emptyHint": "Tick \"Save as quick action\" in the new document dialog, or click + above to create a standalone preset.",
     "run": "Run",
+    "runFailed": "Could not run the quick action: {{detail}}",
     "edit": "Edit",
     "delete": "Delete",
+    "deleteFailed": "Could not delete the quick action: {{detail}}",
     "deleteConfirm": "Delete \"{{name}}\"?",
     "editorTitleNew": "New quick action",
     "editorTitleEdit": "Edit quick action",
+    "saveFailed": "Could not save the quick action: {{detail}}",
     "editorSaveNew": "Create",
     "editorSaveEdit": "Save",
     "creating": "Creating…",
@@ -737,6 +747,7 @@
     "modelsLoaded": "✓ Connected · {{count}} models available",
     "modelsRefreshHint": "Click ↻ to fetch the model list from provider",
     "save": "Save",
+    "saveFailed": "Could not save the AI settings: {{detail}}",
     "saveNeedsBaseUrl": "Please enter Base URL first",
     "saveNeedsModel": "Please pick or type a Model first (otherwise AI calls will fail)",
     "test": "Test connection",

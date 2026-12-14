@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.prompt import Confirm
 from rich.table import Table
 
@@ -56,12 +57,12 @@ def digest_list() -> None:
         preview = value[:48] + ("…" if len(value) > 48 else "")
         table.add_row(
             source.id[:8] + "…",
-            source.name,
+            escape(source.name),
             source.kind,
-            preview,
+            escape(preview),
             "yes" if source.enabled else "no",
             source.pull_status,
-            source.last_error or "—",
+            escape(source.last_error or "—"),
         )
     console.print(table)
 
@@ -100,10 +101,10 @@ def digest_add(
 
     problems = source.validate()
     if problems:
-        err_console.print(f"[red]invalid digest source:[/red] {'; '.join(problems)}")
+        err_console.print(f"[red]invalid digest source:[/red] {escape('; '.join(problems))}")
         raise typer.Exit(code=2)
     path = DigestSourceStore(vault.digest_sources_dir).save(source)
-    console.print(f"[green]created digest source[/green] → {path}")
+    console.print(f"[green]created digest source[/green] → {escape(str(path))}")
 
 
 def _set_enabled(source_id: str, enabled: bool) -> None:
@@ -111,7 +112,7 @@ def _set_enabled(source_id: str, enabled: bool) -> None:
     with exit_on_ambiguous_id():
         source = store.get(source_id)
     if source is None:
-        err_console.print(f"[red]digest source not found:[/red] {source_id}")
+        err_console.print(f"[red]digest source not found:[/red] {escape(source_id)}")
         raise typer.Exit(code=1)
     source.enabled = enabled
     store.save(source)
@@ -144,7 +145,7 @@ def digest_remove(
     with exit_on_ambiguous_id():
         removed = source_store.delete(source_id)
     if removed:
-        console.print(f"[green]removed[/green] {source_id}")
+        console.print(f"[green]removed[/green] {escape(source_id)}")
         return
 
     # Back-compat for Stage C v1 digest tasks created before source v2.
@@ -152,10 +153,10 @@ def digest_remove(
     with exit_on_ambiguous_id():
         task = store.get(source_id)
     if task is None or not is_digest_task(task):
-        err_console.print(f"[red]digest source not found:[/red] {source_id}")
+        err_console.print(f"[red]digest source not found:[/red] {escape(source_id)}")
         raise typer.Exit(code=1)
     store.delete(task.id)
-    console.print(f"[green]removed[/green] {source_id}")
+    console.print(f"[green]removed[/green] {escape(source_id)}")
 
 
 @app.command("run")
@@ -200,8 +201,7 @@ def digest_run(
             )
             if report.paused:
                 console.print("[yellow]paused[/yellow] pending raw info limit reached")
-            for error in report.errors:
-                err_console.print(f"[red]{error}[/red]")
+            _exit_on_pull_errors(report.errors)
             return
     else:
         sources = [source for source in source_store.list() if source.enabled]
@@ -220,8 +220,7 @@ def digest_run(
             )
             if report.paused:
                 console.print("[yellow]paused[/yellow] pending raw info limit reached")
-            for error in report.errors:
-                err_console.print(f"[red]{error}[/red]")
+            _exit_on_pull_errors(report.errors)
             return
 
     store = TaskStore(vault.tasks_dir)
@@ -232,11 +231,17 @@ def digest_run(
     else:
         tasks = [task for task in list_digest_tasks(store) if task.enabled]
     if not tasks:
+        if source_id:
+            # An id the user typed that matches nothing is an error for
+            # scripts, not an empty run.
+            err_console.print(f"[red]digest source not found:[/red] {escape(source_id)}")
+            raise typer.Exit(code=1)
         console.print("[dim]no matching digest sources[/dim]")
         return
     llm = LLMClient(cfg.llm)
+    failed = False
     for task in tasks:
-        console.print(f"[bold]running[/bold] {task.name} ({task.id[:8]}…)")
+        console.print(f"[bold]running[/bold] {escape(task.name)} ({task.id[:8]}…)")
         task_report = run_task(
             task,
             vault,
@@ -245,6 +250,18 @@ def digest_run(
             max_items=limit,
         )
         _render_run_report(task_report)
+        failed = failed or bool(task_report.errors)
+    if failed:
+        raise typer.Exit(code=1)
+
+
+def _exit_on_pull_errors(errors: list[str]) -> None:
+    """Print pull errors and exit 1 if there were any, so cron jobs and
+    scripts see a failed run (every source failing used to exit 0)."""
+    for error in errors:
+        err_console.print(f"[red]{escape(error)}[/red]")
+    if errors:
+        raise typer.Exit(code=1)
 
 
 @app.command("discard")
@@ -260,10 +277,10 @@ def digest_discard(
             info_id=info_id,
         )
     except KeyError:
-        err_console.print(f"[red]raw info not found:[/red] {info_id}")
+        err_console.print(f"[red]raw info not found:[/red] {escape(info_id)}")
         raise typer.Exit(code=1) from None
     except DigestReviewError as exc:
-        err_console.print(f"[red]cannot discard raw info:[/red] {exc}")
+        err_console.print(f"[red]cannot discard raw info:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
     suffix = (
         f" and archived draft {result.deleted_draft_id[:8]}…"

@@ -12,7 +12,13 @@ from pathlib import Path
 from knowlet.config import VAULT_MARKER_DIR
 from knowlet.core.audit_log import AuditEvent, AuditEventStore
 from knowlet.core.backups import BackupStore
-from knowlet.core.note import Note, now_iso
+from knowlet.core.note import (
+    Note,
+    frontmatter_with_assigned_id,
+    frontmatter_with_replaced_id,
+    new_id,
+    now_iso,
+)
 from knowlet.core.vault_identity import ensure_vault_id
 
 NOTES_DIR = "notes"
@@ -111,6 +117,15 @@ def atomic_write_text(target: Path, text: str) -> None:
         with suppress(OSError):
             tmp.unlink()
         raise
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """True when both paths name one existing file / folder — e.g. two
+    spellings differing only in case on a case-insensitive filesystem."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _ensure_wiki_schema_template(path: Path) -> None:
@@ -281,14 +296,22 @@ class Vault:
         files under `notes/`; it never follows an index path outside the
         vault and it skips `.trash/`.
         """
+        from knowlet.core.backlinks import note_links
+
         needle = note_id.strip()
         if not needle:
             return None
-        for path in self.iter_note_paths():
+        # Filenames first: knowlet names files ``<id>.md``, so this
+        # usually answers without parsing anything. The parse pass reuses
+        # the link cache, so repeated misses (favorites checking a
+        # deleted note) don't re-read the vault.
+        paths = list(self.iter_note_paths())
+        for path in paths:
             if path.stem == needle:
                 return path
+        for path in paths:
             try:
-                note = Note.from_file(path)
+                note = note_links(path)
             except Exception:
                 import logging
 
@@ -399,6 +422,20 @@ class Vault:
         parallel callers converge on the same canonical version
         rather than each holding a stale freshly-minted ULID."""
         note = Note.from_file(path)
+        if note.frontmatter_status == "valid" and note.id_assigned:
+            # Usually an Obsidian note: add just the id so its comments,
+            # key order and timestamps survive (startup reindex does this
+            # for every such note). Falls through to a full rewrite when
+            # the frontmatter can't be spliced safely. ``newline=""``
+            # keeps CRLF files CRLF.
+            with path.open(encoding="utf-8", newline="") as f:
+                raw_text = f.read()
+            patched = frontmatter_with_assigned_id(raw_text, note)
+            if patched is not None:
+                self._backup_before_overwrite(note.id, path)
+                atomic_write_text(path, patched)
+                self._emit("note.updated", note.id, {"title": note.title}, actor="system")
+                return Note.from_file(path)
         if note.frontmatter_status == "auto_filled" or (
             note.frontmatter_status == "valid" and note.id_assigned
         ):
@@ -413,14 +450,17 @@ class Vault:
             # Valid frontmatter without ``id`` (Obsidian import) takes
             # the same path: otherwise every read — and every reindex —
             # mints a different ULID for the same file.
-            self.write_note(note)
+            #
+            # ``touch=False``: nothing was edited, so updated_at stays
+            # the file-derived one instead of jumping to "now".
+            self.write_note(note, touch=False)
             return Note.from_file(note.path or path)
         # Corrupted notes are returned as-is. The UI shows a warning
         # chip + auto-repair affordance; we don't auto-mutate the
         # user's content unprompted.
         return note
 
-    def write_note(self, note: Note, *, folder: str | None = None) -> Path:
+    def write_note(self, note: Note, *, folder: str | None = None, touch: bool = True) -> Path:
         """Atomically write a Note. Returns the final path.
 
         Resolution order for the destination folder (under `notes/`):
@@ -430,6 +470,9 @@ class Vault:
 
         Filename is always `<id>.md` — moving across folders preserves the
         ULID, so the index stays stable.
+
+        ``touch=False`` keeps ``note.updated_at`` as is, for bookkeeping
+        writes that don't change what the user wrote.
         """
         if folder is not None:
             parent = self._resolve_subpath(folder)
@@ -447,23 +490,12 @@ class Vault:
         is_create = not target.exists()
         # Backup the current bytes BEFORE the atomic rename overwrites
         # them. New writes (is_create) skip — there's no prior state
-        # to preserve. Per ADR-0018 §4 this is best-effort: BackupStore
-        # already swallows its own internal exceptions, but we ALSO
-        # wrap here so a misbehaving store impl (or a custom subclass)
-        # can never block the user's actual save.
-        if not is_create and self.backups is not None:
-            try:
-                self.backups.backup_before_overwrite("note", note.id, target)
-            except Exception:
-                import logging
-
-                logging.getLogger(__name__).warning(
-                    "backup_before_overwrite raised for note %s",
-                    note.id,
-                    exc_info=True,
-                )
+        # to preserve.
+        if not is_create:
+            self._backup_before_overwrite(note.id, target)
         note.path = target
-        note.updated_at = now_iso()
+        if touch:
+            note.updated_at = now_iso()
         atomic_write_text(target, note.to_markdown())
         # Emit AFTER the atomic rename so a failed write doesn't
         # leave a phantom event. Folder is recorded so log readers
@@ -477,6 +509,51 @@ class Vault:
             },
         )
         return target
+
+    def reassign_note_id(self, path: Path) -> Note:
+        """Give the note at ``path`` a fresh id, persisted to disk after
+        backing up the old bytes. Used when two files claim the same id
+        (a Finder "Duplicate" copies the frontmatter). Only the ``id:``
+        line changes when it can be located; otherwise the frontmatter
+        is rewritten. Raises ValueError for a note whose frontmatter
+        can't be read (there is nowhere to store the new id)."""
+        note = Note.from_file(path)
+        if note.frontmatter_status != "valid":
+            raise ValueError(f"note has no readable frontmatter to store an id in: {path}")
+        old_id = note.id
+        note.id = new_id()
+        with path.open(encoding="utf-8", newline="") as f:
+            patched = frontmatter_with_replaced_id(f.read(), note.id)
+        if patched is None:
+            self.write_note(note, touch=False)
+        else:
+            self._backup_before_overwrite(note.id, path)
+            atomic_write_text(path, patched)
+        self._emit(
+            "note.updated",
+            note.id,
+            {"title": note.title, "reassigned_from": old_id},
+            actor="system",
+        )
+        return Note.from_file(path)
+
+    def _backup_before_overwrite(self, note_id: str, target: Path) -> None:
+        """Copy ``target``'s current bytes into the backup store. Per
+        ADR-0018 §4 this is best-effort: BackupStore already swallows its
+        own internal exceptions, but we ALSO wrap here so a misbehaving
+        store impl (or a custom subclass) can never block the write."""
+        if self.backups is None:
+            return
+        try:
+            self.backups.backup_before_overwrite("note", note_id, target)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "backup_before_overwrite raised for note %s",
+                note_id,
+                exc_info=True,
+            )
 
     # ----------------------------------------------------- folder ops (Phase 1 A)
 
@@ -556,7 +633,9 @@ class Vault:
         parent = self._resolve_subpath(target_folder)
         parent.mkdir(parents=True, exist_ok=True)
         new_path = parent / note_path.name
-        if new_path.resolve() == note_path.resolve():
+        # ``samefile``: on a case-insensitive filesystem (macOS) a target
+        # folder spelled with different case is the current folder.
+        if new_path.resolve() == note_path.resolve() or _same_file(new_path, note_path):
             return note_path
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
@@ -577,8 +656,24 @@ class Vault:
         if not src_path.is_dir():
             raise FileNotFoundError(f"folder not found: {folder}")
         new_path = src_path.parent / new_name
+        self._check_reserved_folder_move(src_path, new_path)
         if new_path.exists():
-            raise FileExistsError(f"target exists: {new_path}")
+            if not _same_file(new_path, src_path):
+                raise FileExistsError(f"target exists: {new_path}")
+            if new_path.name == src_path.name:
+                return src_path
+            # A case-only rename (`projects` → `Projects`) on a
+            # case-insensitive filesystem: the "existing" target is the
+            # folder itself. Go through a temporary name so filesystems
+            # that treat it as a no-op still pick up the new case.
+            tmp = src_path.with_name(f".{src_path.name}.{secrets.token_hex(4)}.renaming")
+            src_path.rename(tmp)
+            try:
+                tmp.rename(new_path)
+            except BaseException:
+                tmp.rename(src_path)
+                raise
+            return new_path
         src_path.rename(new_path)
         return new_path
 
@@ -590,21 +685,54 @@ class Vault:
         if not src_path.is_dir():
             raise FileNotFoundError(f"folder not found: {folder}")
         parent = self._resolve_subpath(dst_parent)
-        parent.mkdir(parents=True, exist_ok=True)
         new_path = parent / src_path.name
-        if new_path.resolve() == src_path.resolve():
+        self._check_reserved_folder_move(src_path, new_path)
+        if new_path.resolve() == src_path.resolve() or _same_file(new_path, src_path):
             return src_path
         # Forbid moving into self or descendants — would orphan everything.
+        # (``samefile`` also catches a case-variant spelling on macOS.)
         try:
             new_path.resolve().relative_to(src_path.resolve())
         except ValueError:
-            pass
+            if any(_same_file(anc, src_path) for anc in (parent, *parent.parents)):
+                raise ValueError(
+                    f"cannot move folder into its own descendant: {dst_parent!r}"
+                ) from None
         else:
             raise ValueError(f"cannot move folder into its own descendant: {dst_parent!r}")
+        parent.mkdir(parents=True, exist_ok=True)
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
         src_path.rename(new_path)
         return new_path
+
+    def _check_reserved_folder_move(self, src_path: Path, new_path: Path) -> None:
+        """Same rule as ``mkdir_folder`` / ``_resolve_subpath`` for renames
+        and moves: a folder may not become (or move into) the reserved
+        top-level ``_attachments/`` — never indexed, so its notes would
+        vanish — or ``_templates/``, the templates store; nor may those
+        system folders themselves be renamed or moved. Renames inside
+        one of them stay allowed."""
+        reserved = {"_attachments", self.TEMPLATE_DIR}
+        src_parts = self._parts_under_notes(src_path)
+        new_parts = self._parts_under_notes(new_path)
+        if len(src_parts) == 1 and src_parts[0].casefold() in reserved:
+            raise ValueError(f"{src_parts[0]}/ is a system folder")
+        if (
+            new_parts[0].casefold() in reserved
+            and new_parts[0].casefold() != src_parts[0].casefold()
+        ):
+            raise ValueError(f"{new_parts[0]}/ is reserved for knowlet")
+
+    def _parts_under_notes(self, path: Path) -> tuple[str, ...]:
+        # ``_resolve_subpath`` hands back resolved paths (or the bare
+        # ``notes_dir`` for the root), so accept either spelling.
+        for base in (self.notes_dir, self.notes_dir.resolve()):
+            try:
+                return path.relative_to(base).parts
+            except ValueError:
+                continue
+        raise ValueError(f"path escapes notes_dir: {path}")
 
     def delete_folder(self, folder: str) -> list[Path]:
         """Trash every note under `folder`, then remove the tree.

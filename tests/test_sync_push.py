@@ -322,10 +322,13 @@ def test_push_attachment_uploads_with_correct_mime_and_records(
     att_path.write_bytes(b"\x89PNG fake bytes")
     state = SyncStateStore(tmp_path)
     try:
-        with patch(
-            "knowlet.core.sync.push.upload_new_file",
-            return_value=_attachment_drive_file(),
-        ) as up:
+        with (
+            patch("knowlet.core.sync.push.find_appdata_files_by_name", return_value=[]),
+            patch(
+                "knowlet.core.sync.push.upload_new_file",
+                return_value=_attachment_drive_file(),
+            ) as up,
+        ):
             result = push_attachment(
                 service=object(),
                 state=state,
@@ -415,10 +418,13 @@ def test_push_attachment_falls_back_to_octet_stream_for_unknown_ext(
     att_path.write_bytes(b"opaque")
     state = SyncStateStore(tmp_path)
     try:
-        with patch(
-            "knowlet.core.sync.push.upload_new_file",
-            return_value=_attachment_drive_file(name="01HX.weirdext"),
-        ) as up:
+        with (
+            patch("knowlet.core.sync.push.find_appdata_files_by_name", return_value=[]),
+            patch(
+                "knowlet.core.sync.push.upload_new_file",
+                return_value=_attachment_drive_file(name="01HX.weirdext"),
+            ) as up,
+        ):
             push_attachment(
                 service=object(),
                 state=state,
@@ -440,16 +446,19 @@ def test_push_digest_source_file_uploads_prefixed_name_and_records(
     path.write_text('{"name":"AI feed"}\n', encoding="utf-8")
     state = SyncStateStore(tmp_path)
     try:
-        with patch(
-            "knowlet.core.sync.push.upload_new_file",
-            return_value=DriveFile(
-                id="FID-DIGEST-SOURCE",
-                name="digest-source__01SRC-ai-feed.json",
-                mime_type="application/json",
-                modified_time="2026-05-31T00:00:00Z",
-                head_revision_id="digest-rev-1",
-            ),
-        ) as up:
+        with (
+            patch("knowlet.core.sync.push.find_appdata_files_by_name", return_value=[]),
+            patch(
+                "knowlet.core.sync.push.upload_new_file",
+                return_value=DriveFile(
+                    id="FID-DIGEST-SOURCE",
+                    name="digest-source__01SRC-ai-feed.json",
+                    mime_type="application/json",
+                    modified_time="2026-05-31T00:00:00Z",
+                    head_revision_id="digest-rev-1",
+                ),
+            ) as up,
+        ):
             result = push_vault_file(
                 service=object(),
                 state=state,
@@ -495,7 +504,10 @@ def test_push_syncable_vault_files_pushes_current_inventory(tmp_path: Path) -> N
     (vault.cards_dir / "01CARD.json").write_text('{"front":"q"}\n', encoding="utf-8")
     state = SyncStateStore(vault.root)
     try:
-        with patch("knowlet.core.sync.push.upload_new_file") as upload:
+        with (
+            patch("knowlet.core.sync.push.find_appdata_files_by_name", return_value=[]),
+            patch("knowlet.core.sync.push.upload_new_file") as upload,
+        ):
             upload.side_effect = lambda *args, **kwargs: DriveFile(
                 id=f"FID-{len(upload.call_args_list)}",
                 name=kwargs["name"],

@@ -11,7 +11,7 @@
  * worth adding).
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
 import {
   type ChangeEvent,
@@ -78,6 +78,7 @@ function highlightSegments(
 
 export function SearchFocusMode({ open, onClose, onOpenNote }: Props) {
   const { t } = useTranslation();
+  const qc = useQueryClient();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -127,6 +128,40 @@ export function SearchFocusMode({ open, onClose, onOpenNote }: Props) {
 
   const hits = useMemo(() => results.data?.hits ?? [], [results.data]);
 
+  // What the input / panel hold now, for a search started by Enter that
+  // resolves later.
+  const liveRef = useRef({ open, query });
+  useEffect(() => {
+    liveRef.current = { open, query };
+  }, [open, query]);
+
+  // Enter before the list shows results for the typed text (still inside
+  // the debounce, or the request is in flight): the rows on screen belong
+  // to the previous query. Search the typed text now and open its top hit
+  // — unless the user has typed on or closed the panel by then.
+  const openTopHitFor = (text: string) => {
+    void qc
+      .fetchQuery({
+        queryKey: QK.search(text),
+        queryFn: () => searchVault(text, RESULT_TOP_K),
+        staleTime: 30_000,
+      })
+      .then(
+        (payload) => {
+          const live = liveRef.current;
+          if (!live.open || live.query.trim() !== text) return;
+          const hit = payload.hits[0];
+          if (hit) {
+            onOpenNote(hit.note_id);
+            onClose();
+          }
+        },
+        () => {
+          // The results area shows the failure once the query settles.
+        },
+      );
+  };
+
   // IME-safe: Enter / arrows fire only when no pinyin / IME composition
   // is active. During composition, the keys belong to the IME (confirm
   // candidate / move candidate window) and must not trigger panel
@@ -140,6 +175,11 @@ export function SearchFocusMode({ open, onClose, onOpenNote }: Props) {
       setActiveIndex((i) => Math.max(0, i - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      const typed = query.trim();
+      if (typed !== trimmed || !results.data) {
+        if (typed) openTopHitFor(typed);
+        return;
+      }
       const hit = hits[activeIndex];
       if (hit) {
         onOpenNote(hit.note_id);

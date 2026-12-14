@@ -41,14 +41,21 @@
 
 import type { KeyboardEvent } from "react";
 
+/** True while a key event belongs to an IME composition. Both signals
+ *  count: `nativeEvent.isComposing` is the modern path; `keyCode === 229`
+ *  is the legacy fallback that some Safari / WKWebView + Chinese-IME
+ *  combinations emit alone (the Enter that ends a composition can arrive
+ *  with isComposing=false). For handlers that must still act during a
+ *  composition (e.g. stop propagation); otherwise use the wrapper below. */
+export function isImeComposing(e: KeyboardEvent<HTMLElement>): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229;
+}
+
 export function imeSafeKeyHandler<T extends HTMLElement>(
   handler: (e: KeyboardEvent<T>) => void,
 ): (e: KeyboardEvent<T>) => void {
   return (e: KeyboardEvent<T>) => {
-    // Both signals catch IME composition. `nativeEvent.isComposing` is
-    // the modern path; `keyCode === 229` is the legacy fallback that
-    // some Safari + Chinese-IME combinations still emit.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     handler(e);
   };
 }

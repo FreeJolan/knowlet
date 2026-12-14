@@ -21,7 +21,7 @@ import json
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from knowlet.chat.intent import is_leading_command
+from knowlet.chat.intent import has_request_clause, is_leading_command
 from knowlet.chat.session import ChatSession
 from knowlet.core.llm import max_tokens_for_full_text
 from knowlet.core.note import Note
@@ -126,14 +126,15 @@ def wants_current_note_edit_proposal(user_text: str) -> bool:
     GPT can answer with a textual "diff" instead of calling the tool, even
     when the tool is available. For explicit edit/diff intents we route to
     the proposal tool deterministically so the UI can honor the human-review
-    contract.
+    contract. Questions and negated requests go to the model, English
+    markers match whole words only, and the caller must not use this to
+    replace a diff that is still pending review.
     """
-    text = user_text.strip().lower()
-    if not text:
-        return False
-    if any(marker in text for marker in _EDIT_INTENT_MARKERS):
+    if has_request_clause(user_text, _EDIT_INTENT_MARKERS):
         return True
-    return "diff" in text and any(marker in text for marker in _REVIEWABLE_PROPOSAL_MARKERS)
+    return has_request_clause(user_text, ("diff",)) and has_request_clause(
+        user_text, _REVIEWABLE_PROPOSAL_MARKERS
+    )
 
 
 _APPLY_VERBS = ("应用", "接受", "确认", "同意", "apply", "accept", "confirm")

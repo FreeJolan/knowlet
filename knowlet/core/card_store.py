@@ -9,6 +9,7 @@ driven, not edit-driven).
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -18,6 +19,8 @@ from knowlet.core.card import Card, parse_due
 from knowlet.core.note import now_iso
 
 CARDS_DIR = "cards"
+
+log = logging.getLogger(__name__)
 
 
 class CardStore:
@@ -39,23 +42,38 @@ class CardStore:
         return (p for p in self.root.glob("*.json") if p.is_file())
 
     def list_cards(self) -> list[Card]:
+        """Every readable card. One malformed file (non-UTF-8 bytes, invalid
+        JSON, a non-object payload such as `[]`) is skipped with a warning
+        instead of breaking every listing / review."""
         cards: list[Card] = []
         for p in self.iter_card_paths():
             try:
-                cards.append(Card.from_file(p))
-            except (OSError, json.JSONDecodeError):
+                payload = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
+                card = Card.from_dict(payload)
+            except (OSError, ValueError, TypeError) as exc:  # JSON/Unicode errors are ValueError
+                log.warning("skipping unreadable card file %s: %s", p, exc)
                 continue
+            card.path = p
+            cards.append(card)
         return cards
 
     def list_due(self, now: datetime | None = None, limit: int | None = None) -> list[Card]:
         """Cards whose `due` <= now. New cards (empty FSRS state) count as due."""
         if now is None:
             now = datetime.now(UTC)
-        out: list[Card] = []
+        due: list[tuple[datetime, Card]] = []
         for c in self.list_cards():
-            if parse_due(c) <= now:
-                out.append(c)
-        out.sort(key=parse_due)  # earliest due first
+            try:
+                at = parse_due(c)
+            except (TypeError, ValueError, AttributeError) as exc:
+                log.warning("skipping card %s with unreadable due date: %s", c.path or c.id, exc)
+                continue
+            if at <= now:
+                due.append((at, c))
+        due.sort(key=lambda pair: pair[0])  # earliest due first
+        out = [c for _, c in due]
         if limit is not None:
             out = out[: int(limit)]
         return out

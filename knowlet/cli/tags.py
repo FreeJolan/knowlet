@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 from knowlet.cli._common import (
@@ -38,7 +39,7 @@ def tags_list() -> None:
         table.add_column("tag")
         table.add_column("count", justify="right")
         for tag, count in rows:
-            table.add_row(tag, str(count))
+            table.add_row(escape(tag), str(count))
         console.print(table)
     finally:
         idx.close()
@@ -55,7 +56,7 @@ def tags_show(
     try:
         rows = idx.list_notes_by_tag(tag)
         if not rows:
-            err_console.print(f"[yellow]no notes carry tag {tag!r}.[/yellow]")
+            err_console.print(f"[yellow]no notes carry tag {escape(repr(tag))}.[/yellow]")
             raise typer.Exit(code=1)
         table = Table(show_header=True, header_style="bold")
         table.add_column("id")
@@ -65,11 +66,11 @@ def tags_show(
         for r in rows:
             table.add_row(
                 r["id"][:8] + "…",
-                r["title"],
-                ", ".join(r["tags"]),
+                escape(r["title"]),
+                escape(", ".join(r["tags"])),
                 r["updated_at"],
             )
         console.print(table)
-        console.print(f"\n[dim]{len(rows)} note(s) with tag {tag!r}.[/dim]")
+        console.print(f"\n[dim]{len(rows)} note(s) with tag {escape(repr(tag))}.[/dim]")
     finally:
         idx.close()

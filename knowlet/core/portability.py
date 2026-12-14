@@ -7,7 +7,8 @@ Two directions over the same `.zip` envelope:
   describing the snapshot, then zip the whole tree to a target path.
   Excludes generated / sensitive / recursive paths (index.sqlite,
   sync_credentials.json, snapshots/, backups/) and dot entries under
-  ``notes/`` (``.trash/`` — deleted notes don't travel).
+  ``notes/`` (``.trash/`` — deleted notes don't travel). config.toml
+  travels without its API keys.
 - **Import**: peek at the archive (or directory) to decide between
   two modes:
 
@@ -29,6 +30,8 @@ HTTP layer) can render dry-run plans + post-run summaries identically.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import shutil
 import zipfile
@@ -39,8 +42,11 @@ from pathlib import Path
 from typing import Literal
 
 from knowlet import __version__
-from knowlet.core.note import Note, is_safe_note_id, new_id
-from knowlet.core.vault import atomic_write_text
+from knowlet.config import CONFIG_FILENAME, load_config, scrubbed_config_toml
+from knowlet.core.note import Note, _classify_frontmatter, is_safe_note_id, new_id
+from knowlet.core.vault import Vault, atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 # Paths inside the vault that we ALWAYS skip when exporting.
 # ``index.sqlite`` is fully derivable from notes/ via reindex.
@@ -139,6 +145,11 @@ class ImportReport:
     dry_run: bool = False
     # When mode == "restore", the manifest we read out of the archive.
     manifest: ExportManifest | None = None
+    # Merge only: ids of the notes created (or that would be, on a dry
+    # run) and the attachment filenames actually written to
+    # ``notes/_attachments/`` — what a caller must queue for sync push.
+    created_note_ids: list[str] = field(default_factory=list)
+    written_attachments: list[str] = field(default_factory=list)
 
 
 # ----------------------------------------------------- export
@@ -241,7 +252,22 @@ def _write_dotknowlet_to_zip(zf: zipfile.ZipFile, dotk: Path) -> None:
         rel = p.relative_to(dotk)
         if rel.parts and rel.parts[0] in EXPORT_EXCLUDE_DOTKNOWLET_SUBDIRS:
             continue
+        if rel == Path(CONFIG_FILENAME):
+            _write_scrubbed_config_to_zip(zf, dotk.parent)
+            continue
         zf.write(p, arcname=f".knowlet/{rel.as_posix()}")
+
+
+def _write_scrubbed_config_to_zip(zf: zipfile.ZipFile, vault_root: Path) -> None:
+    """config.toml holds plaintext API keys and the archive is a plain
+    shareable file, so it carries the sync snapshot's scrubbed view
+    instead. A config we can't parse is left out, never copied raw."""
+    try:
+        text = scrubbed_config_toml(load_config(vault_root))
+    except Exception:
+        logger.warning("export: config.toml unreadable; leaving it out", exc_info=True)
+        return
+    zf.writestr(f".knowlet/{CONFIG_FILENAME}", text)
 
 
 # ----------------------------------------------------- import: detect
@@ -314,6 +340,12 @@ def restore_archive(
         # Drop the MANIFEST at archive root — it stays in the new
         # vault so a later round-trip preserves provenance.
         # (Already extracted by extractall.)
+    # extractall applies the umask (0644). Archives exported before
+    # the config scrub still carry API keys: keep config.toml owner-
+    # only, like save_config does.
+    restored_cfg = target_dir / ".knowlet" / CONFIG_FILENAME
+    if restored_cfg.is_file():
+        os.chmod(restored_cfg, 0o600)
     return ImportReport(
         mode="restore",
         target_path=target_dir,
@@ -331,6 +363,45 @@ def restore_archive(
 # decide whether to TRUST the existing filename as the note id, or
 # synthesize a fresh one.
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$", re.IGNORECASE)
+
+
+def merge_into_vault(*, source_dir: Path, vault: Vault, dry_run: bool = False) -> ImportReport:
+    """Merge-import an unpacked archive or markdown folder into ``vault``.
+
+    The one entry point for ``knowlet vault import --mode merge`` and
+    the web import routes, so both skip ids the vault already has and
+    keep an export's ``notes/_templates/`` out of the live notes."""
+    titles, ids = _live_note_titles_and_ids(vault)
+    # A knowlet export wraps notes in ``notes/`` beside ``.knowlet/``.
+    # Walking from there makes ``_templates/`` top-level, so it is
+    # recognized and skipped.
+    walk = source_dir / "notes" if (source_dir / "notes").is_dir() else source_dir
+    return merge_directory(
+        source_dir=walk,
+        vault_root=vault.root,
+        existing_titles=titles,
+        existing_ids=ids,
+        dry_run=dry_run,
+    )
+
+
+def _live_note_titles_and_ids(vault: Vault) -> tuple[list[str], list[str]]:
+    """Titles + ids of live notes. ``iter_note_paths`` skips
+    ``.trash/``: a trashed note must not block restoring it from a
+    backup as a "duplicate id"."""
+    titles: list[str] = []
+    ids: list[str] = []
+    for p in vault.iter_note_paths():
+        try:
+            note = Note.from_file(p)
+        except Exception:  # unreadable file: nothing to collide with
+            logger.debug("import: skipping unreadable note %s", p, exc_info=True)
+            continue
+        if note.title:
+            titles.append(note.title)
+        if note.id:
+            ids.append(note.id)
+    return titles, ids
 
 
 def merge_directory(
@@ -420,6 +491,7 @@ def merge_directory(
             target.mkdir(parents=True, exist_ok=True)
             atomic_write_text(dest, note.to_markdown())
         report.notes_created += 1
+        report.created_note_ids.append(note.id)
         report.items.append((rel_str, action, final_rel))
 
     # Also copy any ``_attachments`` siblings the source happens to
@@ -437,6 +509,7 @@ def merge_directory(
                 if not dest.exists():
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dest)
+                    report.written_attachments.append(p.name)
             report.attachments_copied += 1
 
     return report
@@ -471,13 +544,17 @@ def _load_or_synthesize(src: Path) -> Note:
     # Take ULID from filename if it looks valid, else new.
     stem = src.stem
     note_id = stem if _ULID_RE.match(stem) else new_id()
+    # Title: frontmatter title, else first H1, else the filename — an
+    # Obsidian note's name lives in its filename ([[links]] use it).
+    # ``from_text`` has no path here, so its own fallback is "Untitled".
     if note.frontmatter_status == "valid":
         if note.id_assigned or not is_safe_note_id(note.id):
             note.id = note_id
+        if not _classify_frontmatter(raw)[1].get("title"):
+            note.title = _first_h1(note.body) or stem
         return note
-    # Title: existing if any, otherwise first H1, otherwise filename.
-    title = note.title or _first_h1(raw) or stem
     body = note.body or raw
+    title = _first_h1(body) or stem
     # We deliberately do NOT preserve source mtime in created_at; the
     # synthesized Note uses now_iso() from Note.__init__ defaults so
     # the user can see which notes are "freshly imported".

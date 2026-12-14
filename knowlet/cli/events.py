@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 from knowlet.cli._common import (
@@ -44,9 +45,9 @@ def _print_events(events: list[AuditEvent]) -> None:
             bits.append(f"{k}={v!r}")
         table.add_row(
             ev.ts,
-            ev.kind,
-            f"{ev.entity_type}/{ev.entity_id}",
-            ", ".join(bits) or "—",
+            escape(ev.kind),
+            escape(f"{ev.entity_type}/{ev.entity_id}"),
+            escape(", ".join(bits)) or "—",
         )
     console.print(table)
 
@@ -118,7 +119,7 @@ def events_log(
     store = AuditEventStore(vault.root)
     try:
         out = store.render_log_md(limit=limit)
-        console.print(f"[green]wrote[/green] {out} ({store.count()} events total)")
+        console.print(f"[green]wrote[/green] {escape(str(out))} ({store.count()} events total)")
     finally:
         store.close()
 

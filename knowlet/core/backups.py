@@ -125,6 +125,45 @@ class BackupStore:
             )
             return None
 
+    def backup_bytes(
+        self,
+        entity_type: str,
+        entity_id: str,
+        data: bytes,
+        *,
+        suffix: str = "",
+        keep: int = DEFAULT_KEEP,
+    ) -> Path | None:
+        """Store ``data`` as a backup of ``(entity_type, entity_id)``, same
+        naming and pruning as ``backup_before_overwrite``. Used for content
+        that is not a local file, e.g. a Drive copy about to be overwritten.
+        Returns the backup path, or None (logged) when it could not be
+        written."""
+        try:
+            entity_dir = self._root / entity_type
+            entity_dir.mkdir(parents=True, exist_ok=True)
+            ts = _ts_for_filename()
+            dest = entity_dir / f"{entity_id}.{ts}{suffix}"
+            n = 0
+            while dest.exists():
+                n += 1
+                dest = entity_dir / f"{entity_id}.{ts}-{n}{suffix}"
+            tmp = dest.with_name(f".{dest.name}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(dest)
+            self._prune(entity_type, entity_id, keep=keep)
+            return dest
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "backup_bytes failed for %s/%s",
+                entity_type,
+                entity_id,
+                exc_info=True,
+            )
+            return None
+
     def _prune(self, entity_type: str, entity_id: str, *, keep: int) -> None:
         """Drop oldest entries beyond ``keep`` for this id."""
         entries = self._list_for(entity_type, entity_id)

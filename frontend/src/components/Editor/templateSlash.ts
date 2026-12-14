@@ -14,6 +14,8 @@ import {
 
 import type { TemplateSummary } from "@/api/client";
 
+import { finishAsyncEdit } from "./detachedEdits";
+
 // Trigger: a line whose only preceding non-whitespace content is
 // `/<partial>`. Anchoring at line start keeps the trigger from
 // clashing with regular slashes inside prose (URLs, file paths).
@@ -94,20 +96,22 @@ export function templateSlashSource(
             selection: { anchor: slashFrom + placeholder.length },
           });
           void fetchTemplateBody(tpl.id).then((body) => {
-            const doc = view.state.doc.toString();
-            const idx = doc.indexOf(placeholder);
-            if (idx < 0) return;
             const replacement =
               body == null
                 ? `<!-- template insert failed: ${tpl.title} -->`
                 : substitute(body);
-            view.dispatch({
-              changes: {
-                from: idx,
-                to: idx + placeholder.length,
-                insert: replacement,
-              },
-              selection: { anchor: idx + replacement.length },
+            // The editor may be gone by now (note switch).
+            finishAsyncEdit(view, placeholder, replacement, () => {
+              const idx = view.state.doc.toString().indexOf(placeholder);
+              if (idx < 0) return;
+              view.dispatch({
+                changes: {
+                  from: idx,
+                  to: idx + placeholder.length,
+                  insert: replacement,
+                },
+                selection: { anchor: idx + replacement.length },
+              });
             });
           });
         },

@@ -1,5 +1,116 @@
 # Changelog
 
+## [0.0.27] - 2026-12-15
+
+Bug fix release from a second full-codebase review: a smoother desktop
+launch, Drive sync data-safety fixes, and about 75 other fixes.
+
+Desktop
+
+- The app window no longer grows, shrinks and grows again at launch. A
+  window saved as maximized had its size restored twice (and macOS zooms
+  toggle), and every window was shown before its saved size applied. Windows
+  now appear once, at their final size, after their content has loaded.
+- Settings kept in the app (theme, open tabs, unsaved-text recovery) survive
+  restarts: the local backend keeps the same port instead of a new random
+  one each launch.
+- Vaults under the home folder are no longer rejected as "nested" when a
+  global `~/.knowlet` folder exists.
+- "Restore from Drive" lists vaults with long or bracketed names correctly.
+- Open Recent opens the vault the menu shows, an error opening a recent
+  vault stays on screen, the Digest menu shows the real status, and a Drive
+  connect started from the launcher stops when the app quits.
+
+Sync
+
+- Reconnecting Drive no longer overwrites local edits to notes, cards and
+  other vault files with older Drive copies; anything overwritten is backed
+  up first.
+- Cards, favorites, profile and other vault files edited on two devices are
+  settled (newer wins, the other copy is backed up) instead of retrying
+  forever, and first pushes reuse an existing Drive copy instead of creating
+  duplicates that flip back and forth.
+- A save that lands while a note is being pushed is no longer marked as
+  synced without being uploaded.
+- Saving a conflict merge no longer overwrites remote edits made while the
+  merge view was open, and the editor shows the merged text afterwards.
+- Snapshot and backup restores are no longer undone by the next sync, files
+  already deleted on Drive stop showing a sync error, `knowlet sync push`
+  pushes only changed notes, and a custom `sync.token_path` works.
+- Settings pulled from another device no longer stop later LLM setting
+  changes from taking effect.
+
+Notes and vault data
+
+- Notes saved with a UTF-8 BOM (Windows editors) keep their frontmatter.
+- Obsidian-style notes: properties with date or yes/no keys can be edited,
+  notes without an `id` get only that line added (comments and key order
+  are kept, with a backup), and notes without `updated_at` can be saved.
+- Notes with broken frontmatter keep one id across restarts, duplicated
+  note files become separate notes, and notes that can't be read are
+  reported instead of silently disappearing from the index.
+- Favorites are no longer dropped while the index is being rebuilt.
+- Backlinks and the graph open in about 0.1 s on a 5,000-note vault instead
+  of about 3 s.
+- Folders can be renamed by case only, and can't be renamed to the reserved
+  `_attachments` or `_templates` names.
+
+Editor and app
+
+- Toggling Discuss or the right rail, or switching tabs, while a save is in
+  flight no longer reloads older text and reports a false "changed on
+  another device" conflict.
+- After a conflict merge the editor shows the merged text, so the next
+  autosave no longer writes the old text back over it.
+- An image upload or `/` template insert that finishes after switching
+  notes is written into the right note instead of leaving a placeholder.
+- Inline rename and title edits no longer commit early when confirming a
+  Chinese or Japanese IME candidate with Enter in the desktop app.
+- The editor no longer reconfigures itself on every keystroke (typing
+  slowed down over long sessions in split mode); split-mode scroll sync
+  keeps working after switching notes.
+- Adding the first tag or alias keeps the input open, `{{date}}` uses the
+  local date, and on macOS Ctrl+N / Ctrl+P move the cursor again instead of
+  opening New Document and the palette.
+- Typing in the template or New Document dialog no longer jumps into the
+  title field when the app is busy.
+- File-tree rename, move and delete failures, and refused draft, quick
+  action and AI settings saves, now say why.
+- Digest review: a draft generated for one item no longer appears on
+  another, a pending AI diff is shown again when you come back, the folder
+  dialog fits the window, and closing the review stops a running reply.
+- The Tags tab fills the sidebar, the palette can pick between notes with
+  the same title, and pressing Enter right after typing a search opens a
+  result for what you typed.
+
+Import and export
+
+- Vault export archives no longer contain API keys; restored configs are
+  owner-only.
+- Merge-imported Obsidian notes are titled from their filename instead of
+  "Untitled"; the CLI merge skips notes that already exist and templates,
+  like the app does; notes in the trash can be restored from a backup.
+- Large imports no longer freeze the app, and imported notes sync to Drive.
+
+AI and digest
+
+- Feed items are no longer lost when the AI provider is down or a reply is
+  cut off; failed, truncated and errored replies are treated as failures,
+  and replies a proxy sends only at the end are no longer empty.
+- Questions such as "这段需要修改吗？" or "what is the difference…" are
+  answered instead of being treated as edit requests.
+- Short feed summaries keep their text, an already-included item can't be
+  drafted twice, quiz answers aren't marked correct when grading fails, and
+  URL fetches block compressed-size bombs and more internal addresses.
+
+CLI
+
+- `config set` refuses invalid values instead of breaking every command,
+  and a broken `config.toml` gives a readable error.
+- Titles with square brackets print correctly, `$EDITOR` values with
+  arguments work, `discuss` and `check-note` accept the id prefixes `ls`
+  prints, and several commands report failures with a non-zero exit code.
+
 ## [0.0.26] - 2026-11-21
 
 Audit fix release: data-safety, sync, security and reliability fixes from a

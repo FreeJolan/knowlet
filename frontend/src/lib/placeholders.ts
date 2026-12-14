@@ -46,6 +46,12 @@ export interface PlaceholderContext {
   title?: string;
 }
 
+/** `{{date}}`: the local calendar date as YYYY-MM-DD (never the UTC one
+ *  `toISOString` gives, which is yesterday before 08:00 in UTC+8). */
+export function localDate(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function renderPlaceholders(
   template: string,
   ctx: PlaceholderContext = {},
@@ -53,10 +59,9 @@ export function renderPlaceholders(
   const d = ctx.now ?? new Date();
   const yyyy = d.getFullYear();
   const mm = pad(d.getMonth() + 1);
-  const dd = pad(d.getDate());
   const hh = pad(d.getHours());
   const mi = pad(d.getMinutes());
-  const date = `${yyyy}-${mm}-${dd}`;
+  const date = localDate(d);
   const month = `${yyyy}-${mm}`;
   const time = `${hh}:${mi}`;
   const datetime = `${date} ${time}`;

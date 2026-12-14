@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
 import struct
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -693,6 +694,21 @@ def _snippet(text: str, query: str, width: int = 160) -> str:
     return text[:width] + "…"
 
 
+@dataclass
+class ReindexResult:
+    """What ``reindex_vault`` did. ``skipped`` lists note files that exist
+    but could not be read (undecodable bytes, I/O errors) with the reason;
+    callers must surface them — such a note is otherwise invisible."""
+
+    changed: int
+    deleted: int
+    unchanged: int
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+    # Files that shared another file's id and were given a fresh one:
+    # (path, old id, new id).
+    reassigned: list[tuple[Path, str, str]] = field(default_factory=list)
+
+
 def reindex_vault(
     vault_root: Path,
     state_db: Path,
@@ -702,7 +718,7 @@ def reindex_vault(
     note_paths: Iterable[Path],
     *,
     vault: Vault | None = None,
-) -> tuple[int, int, int]:
+) -> ReindexResult:
     """Bring the index in sync with the on-disk Notes.
 
     Notes are loaded through ``Vault.read_note`` so a file whose id had to
@@ -711,7 +727,17 @@ def reindex_vault(
     used to delete + re-embed such notes on every startup. Pass ``vault``
     to reuse a configured Vault (backups / audit log) for that write.
 
-    Returns (added_or_updated, deleted, unchanged).
+    A note that can't be read is reported in ``skipped`` and keeps the
+    index row it already had: the file is still there, so dropping the
+    row would make it vanish from ls / search / tree.
+
+    Two files claiming one id (a Finder "Duplicate" copies the
+    frontmatter) would share a single index row that follows whichever
+    file was read last, and deleting one in the app would bring the
+    other back on the next run. The file that keeps the id is chosen
+    deterministically (see ``_id_claim_rank``); the other one gets a
+    fresh id written to disk (with a backup) and is reported in
+    ``reassigned``.
     """
     from knowlet.core.vault import Vault
 
@@ -720,15 +746,21 @@ def reindex_vault(
     try:
         idx.connect()
         idx.repair_vectors()
+        indexed_paths = {
+            str(m["id"]): str(m["path"]) for m in idx.list_notes(limit=None) if m.get("path")
+        }
         seen: set[str] = set()
+        # id → (file holding it in this run, its frontmatter is readable)
+        claims: dict[str, tuple[Path, bool]] = {}
+        skipped: list[tuple[Path, str]] = []
+        reassigned: list[tuple[Path, str, str]] = []
         changed = 0
         unchanged = 0
-        for path in note_paths:
-            try:
-                note = reader.read_note(path)
-            except Exception:  # noqa: S112 — skip malformed notes; reindex is best-effort
-                continue
+
+        def index(note: Note, path: Path) -> None:
+            nonlocal changed, unchanged
             seen.add(note.id)
+            claims[note.id] = (path, note.frontmatter_status == "valid")
             before = idx.get_note_meta(note.id)
             idx.upsert_note(note, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
             after = idx.get_note_meta(note.id)
@@ -739,10 +771,72 @@ def reindex_vault(
             else:
                 unchanged += 1
 
+        for path in note_paths:
+            try:
+                note = reader.read_note(path)
+            except Exception as exc:
+                skipped.append((path, f"{type(exc).__name__}: {exc}"))
+                continue
+            claim = claims.get(note.id)
+            if claim is not None:
+                if _same_file(claim[0], path):
+                    continue
+                indexed = _resolve_indexed(reader, indexed_paths.get(note.id))
+                newcomer = (path, note.frontmatter_status == "valid")
+                loser = max(claim, newcomer, key=lambda c: _id_claim_rank(c, note.id, indexed))
+                try:
+                    renamed = reader.reassign_note_id(loser[0])
+                except Exception as exc:
+                    # Nowhere to store a new id: the holder keeps it.
+                    skipped.append((path, f"duplicate id {note.id}: {type(exc).__name__}: {exc}"))
+                    continue
+                reassigned.append((loser[0], note.id, renamed.id))
+                if loser is newcomer:
+                    note = renamed
+                else:
+                    index(renamed, loser[0])
+            index(note, path)
+
+        unreadable = {path.resolve() for path, _reason in skipped}
         deleted = 0
         for note_id in idx.known_note_ids() - seen:
+            if unreadable and _indexed_path(idx, reader, note_id) in unreadable:
+                continue
             idx.delete_note(note_id)
             deleted += 1
     finally:
         idx.close()
-    return changed, deleted, unchanged
+    return ReindexResult(changed, deleted, unchanged, skipped, reassigned)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _resolve_indexed(vault: Vault, stored_path: str | None) -> Path | None:
+    if not stored_path:
+        return None
+    try:
+        return vault.resolve_note_path_from_index(stored_path).resolve()
+    except ValueError:
+        return None
+
+
+def _id_claim_rank(
+    claim: tuple[Path, bool], note_id: str, indexed_path: Path | None
+) -> tuple[bool, bool, bool, str]:
+    """Sort key among files claiming one id; the lowest keeps it. Prefer
+    a file whose frontmatter is readable (a corrupted one can't store a
+    new id), then the file the index already points at (favorites, open
+    tabs and sync state follow that one), then the one named ``<id>.md``,
+    then path order."""
+    path, readable = claim
+    return (not readable, path.resolve() != indexed_path, path.stem != note_id, str(path))
+
+
+def _indexed_path(idx: Index, vault: Vault, note_id: str) -> Path | None:
+    meta = idx.get_note_meta(note_id)
+    return _resolve_indexed(vault, meta.get("path") if meta else None)

@@ -38,6 +38,7 @@ import type { NoteFull, TreeFolder } from "@/api/types";
 import { KindChip } from "@/components/KindChip";
 import { TemplateCreateDialog } from "@/components/Templates/TemplateCreateDialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { focusUnlessEditingElsewhere } from "@/lib/focusField";
 import { imeSafeKeyHandler } from "@/lib/imeSafe";
 import { renderPlaceholders } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
@@ -171,7 +172,7 @@ export function NewDocDialog({ open, onClose, seedFolder, onCreated }: Props) {
   // (most-common path: seed folder is right + just type a title).
   useEffect(() => {
     if (open) {
-      const t = window.setTimeout(() => titleInputRef.current?.focus(), 60);
+      const t = window.setTimeout(() => focusUnlessEditingElsewhere(titleInputRef.current), 60);
       return () => window.clearTimeout(t);
     }
     return undefined;

@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -38,7 +39,7 @@ def drafts_list() -> None:
     table.add_column("source", style="cyan", overflow="fold")
     table.add_column("when", style="dim")
     for d in drafts:
-        table.add_row(d.id[:8] + "…", d.title, (d.source or "")[:60], d.created_at)
+        table.add_row(d.id[:8] + "…", escape(d.title), escape((d.source or "")[:60]), d.created_at)
     console.print(table)
 
 
@@ -54,12 +55,12 @@ def drafts_show(
     with exit_on_ambiguous_id():
         d = store.get(draft_id)
     if d is None:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1)
-    console.print(Panel(Markdown(d.body), title=d.title))
+    console.print(Panel(Markdown(d.body), title=escape(d.title)))
     console.print(
-        f"[dim]source: {d.source or '—'}  ·  task: {d.task_id or '—'}  ·  "
-        f"tags: {', '.join(d.tags) or '—'}[/dim]"
+        f"[dim]source: {escape(d.source or '—')}  ·  task: {escape(d.task_id or '—')}  ·  "
+        f"tags: {escape(', '.join(d.tags) or '—')}[/dim]"
     )
 
 
@@ -101,10 +102,10 @@ def drafts_accept_diff(
         with exit_on_ambiguous_id():
             draft = accept_draft_diff(store, draft_id)
     except KeyError:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1) from None
     except DraftFlowError as exc:
-        err_console.print(f"[red]cannot accept diff:[/red] {exc}")
+        err_console.print(f"[red]cannot accept diff:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from None
     console.print(f"[green]accepted diff[/green] {draft.id[:8]}…")
 
@@ -123,7 +124,7 @@ def drafts_reject_diff(
         with exit_on_ambiguous_id():
             draft = reject_draft_diff(store, draft_id)
     except KeyError:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1) from None
     console.print(f"[green]rejected diff[/green] {draft.id[:8]}…")
 
@@ -138,22 +139,29 @@ def drafts_edit(
     editor exits the file is left as the user saved it; knowlet picks
     up the new title / body on the next list / show / approve. Use
     when capture's AI extraction needs refining before approve."""
-    import os
     import subprocess
 
     from knowlet.core.drafts import DraftStore
+    from knowlet.core.editor import editor_command
 
     vault = resolve_vault_or_die()
     store = DraftStore(vault.drafts_dir)
     with exit_on_ambiguous_id():
         d = store.get(draft_id)
     if d is None or d.path is None:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1)
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-    # User-controlled by design: this command explicitly opens the user's editor.
-    subprocess.run([editor, str(d.path)], check=False)  # noqa: S603
-    console.print(f"[dim]edited (saved as-is):[/dim] {d.path}")
+    argv = editor_command(d.path, env_vars=("VISUAL", "EDITOR"))
+    try:
+        # User-controlled by design: this command explicitly opens the user's editor.
+        subprocess.run(argv, check=False)  # noqa: S603
+    except OSError as exc:
+        err_console.print(
+            f"[red]editor failed:[/red] {escape(str(exc))} — set $VISUAL / $EDITOR to a "
+            "working editor."
+        )
+        raise typer.Exit(code=2) from exc
+    console.print(f"[dim]edited (saved as-is):[/dim] {escape(str(d.path))}")
 
 
 @app.command("kind")
@@ -171,14 +179,16 @@ def drafts_kind(
     from knowlet.core.drafts import DraftStore
 
     if kind not in ("knowledge", "reference"):
-        err_console.print(f"[red]invalid kind:[/red] {kind!r} (must be 'knowledge' or 'reference')")
+        err_console.print(
+            f"[red]invalid kind:[/red] {escape(repr(kind))} (must be 'knowledge' or 'reference')"
+        )
         raise typer.Exit(code=1)
     vault = resolve_vault_or_die()
     store = DraftStore(vault.drafts_dir)
     with exit_on_ambiguous_id():
         d = store.get(draft_id)
     if d is None:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1)
     d.kind = kind  # type: ignore[assignment]
     store.save(d)
@@ -198,15 +208,17 @@ def _draft_approve_or_reject(draft_id: str, *, approve: bool) -> None:
     with exit_on_ambiguous_id():
         draft = store.get(draft_id)
     if draft is None:
-        err_console.print(f"[red]draft not found:[/red] {draft_id}")
+        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1)
     if not approve:
         try:
             archived = store.archive_draft(draft.id)
         except KeyError:
-            err_console.print(f"[red]draft not found:[/red] {draft_id}")
+            err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
             raise typer.Exit(code=1) from None
-        console.print(f"[green]rejected[/green] {draft.id[:8]}… [dim](archived → {archived})[/dim]")
+        console.print(
+            f"[green]rejected[/green] {draft.id[:8]}… [dim](archived → {escape(str(archived))})[/dim]"
+        )
         return
     backend = make_backend(cfg.embedding.backend, cfg.embedding.model, cfg.embedding.dim)
     idx = Index(vault.db_path, backend)
@@ -221,9 +233,9 @@ def _draft_approve_or_reject(draft_id: str, *, approve: bool) -> None:
             raw_infos=RawInfoStore(vault.digest_items_dir),
         )
     except DraftFlowError as exc:
-        err_console.print(f"[red]cannot approve draft:[/red] {exc}")
+        err_console.print(f"[red]cannot approve draft:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from None
     finally:
         idx.close()
     mark_dirty(vault.root, [result.note_id])
-    console.print(f"[green]approved[/green] → {result.path}")
+    console.print(f"[green]approved[/green] → {escape(str(result.path))}")

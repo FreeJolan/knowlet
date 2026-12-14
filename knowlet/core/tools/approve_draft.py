@@ -36,6 +36,10 @@ def _handler(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             "suggestion": "fix or review the draft before approving",
         }
 
+    # Queue the new note for Drive push now, like commit_note_draft does;
+    # the draft's delete is already queued by the store.
+    if result.note_id and ctx.mark_note_dirty is not None:
+        ctx.mark_note_dirty(result.note_id)
     return {
         "note_id": result.note_id,
         "path": str(result.path),

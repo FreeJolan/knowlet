@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from knowlet.core.digest_items import RawInfo, RawInfoStore
+from knowlet.core.digest_review import DigestReviewError
 from knowlet.core.drafts import Draft, DraftStore
 from knowlet.core.index import Index
 from knowlet.core.llm import max_tokens_for_full_text
@@ -145,6 +146,16 @@ def create_note_draft_from_info(
     item = item_store.get(info_id)
     if item is None:
         raise KeyError(f"raw info not found: {info_id}")
+    # Only items still in the review queue can be settled. An included item
+    # already became a note (its draft was deleted on commit), so a new
+    # draft would let the same source be committed twice. Discard is a
+    # final review decision too; its linked draft sits in drafts/.archive/.
+    if item.status == "included":
+        raise DigestReviewError(
+            f"raw info has already been included as note {item.note_id or '(unknown)'}"
+        )
+    if item.status == "discarded":
+        raise DigestReviewError("raw info has been discarded; it can no longer be settled")
     if item.note_draft_id:
         existing = drafts.get(item.note_draft_id)
         if existing is not None:

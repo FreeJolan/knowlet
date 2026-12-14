@@ -10,6 +10,7 @@
     "core:default",
     "updater:default",
     "process:allow-restart",
-    "window-state:default"
+    "window-state:default",
+    "allow-desktop-set-digest-status"
   ]
 }

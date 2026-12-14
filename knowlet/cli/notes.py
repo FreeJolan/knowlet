@@ -23,7 +23,7 @@ from knowlet.cli._common import (
     make_index,
     resolve_vault_or_die,
 )
-from knowlet.cli._sync_marks import mark_deleted, mark_dirty, mark_restored
+from knowlet.cli._sync_marks import mark_deleted, mark_dirty, mark_purged, mark_restored
 from knowlet.core.backlinks import find_backlinks
 from knowlet.core.index import Index
 from knowlet.core.note import Note
@@ -142,9 +142,9 @@ def notes_delete(
         if not yes:
             console.print(
                 Panel.fit(
-                    f"[bold]{title}[/bold]\n\n"
-                    f"[dim]id: {meta['id']}[/dim]\n"
-                    f"[dim]path: {meta.get('path', '?')}[/dim]",
+                    f"[bold]{escape(str(title))}[/bold]\n\n"
+                    f"[dim]id: {escape(meta['id'])}[/dim]\n"
+                    f"[dim]path: {escape(str(meta.get('path', '?')))}[/dim]",
                     title="confirm delete",
                 )
             )
@@ -152,11 +152,30 @@ def notes_delete(
                 console.print("[dim]cancelled[/dim]")
                 return
 
-        path = vault.resolve_note_path_from_index(meta["path"])
-        trashed = vault.trash_note(path)
+        # Mirrors DELETE /api/notes/{id}: a file moved or removed outside
+        # knowlet is found by id, and the stale index row goes either way.
+        path: Path | None
+        try:
+            path = vault.resolve_note_path_from_index(meta["path"])
+        except ValueError:
+            path = None
+        if path is None or not path.exists():
+            path = vault.find_note_path_by_id(meta["id"])
+        trashed: Path | None = None
+        if path is not None:
+            try:
+                trashed = vault.trash_note(path)
+            except FileNotFoundError:
+                trashed = None
         idx.delete_note(meta["id"])
         mark_deleted(vault.root, [meta["id"]])
-        console.print(f"[yellow]trashed[/yellow] → {trashed}")
+        if trashed is None:
+            console.print(
+                f"[yellow]already missing on disk[/yellow]; removed {escape(meta['id'])} "
+                "from the index"
+            )
+        else:
+            console.print(f"[yellow]trashed[/yellow] → {escape(str(trashed))}")
     finally:
         idx.close()
 
@@ -177,23 +196,25 @@ def notes_restore(
         p for p in vault.iter_trashed_paths() if p.stem.startswith(name) or p.name == name
     ]
     if not candidates:
-        err_console.print(f"[red]no trashed note matches:[/red] {name}")
+        err_console.print(f"[red]no trashed note matches:[/red] {escape(name)}")
         raise typer.Exit(code=1)
     if len(candidates) > 1:
-        err_console.print(f"[red]ambiguous prefix {name!r} matches {len(candidates)} files:[/red]")
+        err_console.print(
+            f"[red]ambiguous prefix {escape(repr(name))} matches {len(candidates)} files:[/red]"
+        )
         for p in candidates:
-            err_console.print(f"  · {p.name}")
+            err_console.print(f"  · {escape(p.name)}")
         raise typer.Exit(code=2)
 
     try:
         target = vault.restore_note(candidates[0])
     except FileExistsError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     restored = Note.from_file(target)
     restored_id = restored.id if restored.frontmatter_status == "valid" else target.stem
     mark_restored(vault.root, [restored_id])
-    console.print(f"[green]restored[/green] → {target}")
+    console.print(f"[green]restored[/green] → {escape(str(target))}")
     console.print("[dim]hint: run `knowlet reindex` so the index picks the file back up.[/dim]")
 
 
@@ -216,7 +237,7 @@ def notes_trash() -> None:
     for p in paths:
         st = p.stat()
         table.add_row(
-            p.name,
+            escape(p.name),
             f"{st.st_size}B",
             datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
         )
@@ -238,15 +259,27 @@ def notes_purge(
     vault = resolve_vault_or_die()
     target = vault.trash_dir / name
     if not target.exists():
-        err_console.print(f"[red]not in .trash/:[/red] {name}")
+        err_console.print(f"[red]not in .trash/:[/red] {escape(name)}")
         raise typer.Exit(code=1)
     if not yes:
-        console.print(f"[bold red]permanent delete:[/bold red] {target}")
+        console.print(f"[bold red]permanent delete:[/bold red] {escape(str(target))}")
         if not Confirm.ask("really purge?", default=False):
             console.print("[dim]cancelled[/dim]")
             return
-    vault.purge_trashed(name)
-    console.print(f"[red]purged[/red] {name}")
+    # Read the id before the file goes so the Drive copy is deleted for
+    # good, not just trashed (what DELETE /api/trash/{name} does).
+    try:
+        purged = Note.from_file(target)
+    except (OSError, ValueError):
+        purged = None
+    try:
+        vault.purge_trashed(name)
+    except (ValueError, FileNotFoundError) as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=2) from exc
+    if purged is not None:
+        mark_purged(vault.root, [purged.id])
+    console.print(f"[red]purged[/red] {escape(name)}")
 
 
 @app.command("mkdir")
@@ -261,9 +294,9 @@ def notes_mkdir(
     try:
         target = vault.mkdir_folder(folder)
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=2) from exc
-    console.print(f"[green]created[/green] → {target}")
+    console.print(f"[green]created[/green] → {escape(str(target))}")
 
 
 @app.command("mv")
@@ -285,12 +318,12 @@ def notes_mv(
         try:
             new_path = vault.move_note(path, clean_folder)
         except (ValueError, FileExistsError) as exc:
-            err_console.print(f"[red]{exc}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=2) from exc
         _persist_folder_hint(vault, new_path)
         idx.update_note_path(meta["id"], str(new_path))
         mark_dirty(vault.root, [meta["id"]])
-        console.print(f"[green]moved[/green] → {new_path}")
+        console.print(f"[green]moved[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -312,10 +345,10 @@ def notes_mvfolder(
         try:
             new_path = vault.move_folder(src, clean_parent)
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            err_console.print(f"[red]{exc}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=2) from exc
         mark_dirty(vault.root, _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path))
-        console.print(f"[green]moved[/green] → {new_path}")
+        console.print(f"[green]moved[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -333,10 +366,10 @@ def notes_rnfolder(
         try:
             new_path = vault.rename_folder(folder, new_name)
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            err_console.print(f"[red]{exc}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=2) from exc
         mark_dirty(vault.root, _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path))
-        console.print(f"[green]renamed[/green] → {new_path}")
+        console.print(f"[green]renamed[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -367,17 +400,19 @@ def notes_backlinks(
             exclude_id=meta["id"],
         )
         if not results:
-            console.print(f"[dim]no other note links to {title!r} via [[Title]] yet.[/dim]")
+            console.print(
+                f"[dim]no other note links to {escape(repr(title))} via [[Title]] yet.[/dim]"
+            )
             return
 
         # Group by source for the same shape as the right rail.
         current_source: str | None = None
         for b in results:
             if b.source_title != current_source:
-                console.print(f"\n[bold cyan]{b.source_title}[/bold cyan]")
+                console.print(f"\n[bold cyan]{escape(b.source_title)}[/bold cyan]")
                 current_source = b.source_title
             console.print(
-                f"  [dim]L{b.line}[/dim]  {b.sentence}",
+                f"  [dim]L{b.line}[/dim]  {escape(b.sentence)}",
             )
         console.print(
             f"\n[dim]{len(results)} mention(s) across "
@@ -401,14 +436,16 @@ def notes_rmfolder(
     idx = make_index(vault, cfg)
     try:
         if not yes:
-            console.print(f"[bold yellow]about to trash every note under:[/bold yellow] {folder}")
+            console.print(
+                f"[bold yellow]about to trash every note under:[/bold yellow] {escape(folder)}"
+            )
             if not Confirm.ask("continue?", default=False):
                 console.print("[dim]cancelled[/dim]")
                 return
         try:
             trashed = vault.delete_folder(folder)
         except (ValueError, FileNotFoundError) as exc:
-            err_console.print(f"[red]{exc}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=2) from exc
         # delete_folder validated `folder`; the index rows still carry the
         # pre-trash paths.

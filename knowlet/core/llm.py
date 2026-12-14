@@ -48,11 +48,20 @@ class ToolCall:
     arguments: dict[str, Any]
 
 
+class LLMResponseError(RuntimeError):
+    """The provider reported the response as failed (``status: failed`` or
+    an ``error`` stream event) even though the HTTP call succeeded."""
+
+
 @dataclass
 class AssistantMessage:
     content: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     raw: Any = None
+    # ``status: incomplete`` — the reply was cut off (e.g. max_output_tokens,
+    # content_filter), so ``content`` may be a fragment.
+    incomplete: bool = False
+    incomplete_reason: str | None = None
 
 
 @dataclass
@@ -61,6 +70,8 @@ class ResponsesMessage:
 
     content: str
     raw: Any = None
+    incomplete: bool = False
+    incomplete_reason: str | None = None
 
 
 # Some OpenAI-compatible backends reject the `temperature` request param for
@@ -238,12 +249,16 @@ class LLMClient:
         raw_resp: Any = None
         try:
             raw_resp = self._create_response(kwargs)
+            raise_if_response_failed(raw_resp)
             output_text = response_output_text(raw_resp)
             tool_calls = response_tool_calls(raw_resp)
+            incomplete_reason = response_incomplete_reason(raw_resp)
             return AssistantMessage(
                 content=output_text,
                 tool_calls=tool_calls,
                 raw=raw_resp,
+                incomplete=incomplete_reason is not None,
+                incomplete_reason=incomplete_reason,
             )
         except Exception as exc:
             error_repr = repr(exc)[:500]
@@ -275,7 +290,11 @@ class LLMClient:
         2. After the stream is exhausted, zero or more `ToolCallEvent` —
            emitted only when the tool calls are fully assembled (we do not
            expose partial / mid-assembly tool calls).
-        3. Exactly one `ReplyDoneEvent` with the final accumulated text.
+        3. Exactly one `ReplyDoneEvent` with the final accumulated text
+           (``incomplete=True`` when the reply was cut off).
+
+        ``response.failed`` and ``error`` stream events raise
+        :class:`LLMResponseError`.
 
         The caller (typically `ChatSession.user_turn_stream`) drives the
         tool-loop on top of this primitive.
@@ -322,10 +341,19 @@ class LLMClient:
                     if tc is not None and tc.id not in emitted_call_ids:
                         emitted_call_ids.add(tc.id)
                         yield ToolCallEvent(id=tc.id, name=tc.name, arguments=tc.arguments)
-                elif event_type == "response.completed":
+                elif event_type in ("response.completed", "response.incomplete"):
                     completed_response = data.get("response")
+                elif event_type == "response.failed":
+                    raise_if_response_failed(data.get("response"), default="no error details")
+                elif event_type == "error":
+                    raise LLMResponseError(_error_text(data) or "stream error event")
 
             final_text = "".join(content_buf)
+            incomplete_reason = (
+                response_incomplete_reason(completed_response)
+                if completed_response is not None
+                else None
+            )
             if completed_response is not None:
                 response_text = response_output_text(completed_response)
                 if response_text:
@@ -336,7 +364,10 @@ class LLMClient:
                     if tc.id not in emitted_call_ids:
                         emitted_call_ids.add(tc.id)
                         yield ToolCallEvent(id=tc.id, name=tc.name, arguments=tc.arguments)
-            yield ReplyDoneEvent(final_text=final_text)
+            yield ReplyDoneEvent(
+                final_text=final_text,
+                incomplete=incomplete_reason is not None,
+            )
         except Exception as exc:
             error_repr = repr(exc)[:500]
             raise
@@ -387,8 +418,15 @@ class LLMClient:
         raw_resp: Any = None
         try:
             raw_resp = self._create_response(kwargs)
+            raise_if_response_failed(raw_resp)
             output_text = response_output_text(raw_resp)
-            return ResponsesMessage(content=output_text, raw=raw_resp)
+            incomplete_reason = response_incomplete_reason(raw_resp)
+            return ResponsesMessage(
+                content=output_text,
+                raw=raw_resp,
+                incomplete=incomplete_reason is not None,
+                incomplete_reason=incomplete_reason,
+            )
         except Exception as exc:
             error_repr = repr(exc)[:500]
             raise
@@ -535,8 +573,43 @@ def responses_tools_from_openai_schema(
     return converted
 
 
+def _error_text(data: Any) -> str:
+    """``message`` (or ``code``) of an error object / ``error`` event."""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("message") or data.get("code") or "").strip()
+
+
+def raise_if_response_failed(resp: Any, *, default: str = "") -> None:
+    """Raise :class:`LLMResponseError` for a Responses payload whose status
+    says the generation failed. ``default`` forces a raise (used for a
+    ``response.failed`` event whose payload carries no status)."""
+    data = _to_plain(resp)
+    status = data.get("status") if isinstance(data, dict) else None
+    if status not in ("failed", "cancelled") and not default:
+        return
+    error = data.get("error") if isinstance(data, dict) else None
+    detail = _error_text(error) or str(status or default)
+    raise LLMResponseError(f"LLM response {status or 'failed'}: {detail}")
+
+
+def response_incomplete_reason(resp: Any) -> str | None:
+    """Why a Responses payload stopped early (``status: incomplete``), e.g.
+    ``max_output_tokens`` / ``content_filter``; None when it completed."""
+    data = _to_plain(resp)
+    if not isinstance(data, dict) or data.get("status") != "incomplete":
+        return None
+    details = data.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, dict) else None
+    return str(reason or "unknown")
+
+
 def response_output_text(resp: Any) -> str:
-    """Extract final text from OpenAI Responses objects or compatible dicts."""
+    """Extract final text from OpenAI Responses objects or compatible dicts.
+
+    Only message output counts: a reasoning item's ``reasoning_text`` is the
+    model's private chain of thought, never the answer (an incomplete reply
+    may hold nothing else)."""
     text = getattr(resp, "output_text", None)
     if isinstance(text, str) and text:
         return text
@@ -546,10 +619,12 @@ def response_output_text(resp: Any) -> str:
         return ""
     out: list[str] = []
     for item in data.get("output") or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("type") not in (None, "message"):
             continue
         for content in item.get("content") or []:
             if not isinstance(content, dict):
+                continue
+            if content.get("type") not in (None, "output_text", "text"):
                 continue
             value = content.get("text") or content.get("output_text")
             if isinstance(value, str):

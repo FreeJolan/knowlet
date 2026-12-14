@@ -25,9 +25,10 @@ from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
 from knowlet import __version__
@@ -44,7 +45,7 @@ from knowlet.chat.sediment import (
     draft_from_conversation,
 )
 from knowlet.config import KnowletConfig, find_vault, load_config
-from knowlet.core.backlinks import find_backlinks
+from knowlet.core.backlinks import Wikilink, find_backlinks, note_links
 from knowlet.core.card import Card, parse_due
 from knowlet.core.digest_items import RawInfo
 from knowlet.core.digest_sources import DigestSource, DigestSourceStore
@@ -58,7 +59,7 @@ from knowlet.core.events import (
     event_to_dict,
 )
 from knowlet.core.fsrs_wrap import initial_state, schedule_next
-from knowlet.core.graph import build_graph, read_body_via_note
+from knowlet.core.graph import build_graph
 from knowlet.core.i18n import SUPPORTED_LANGUAGES, all_keys, set_language
 from knowlet.core.index import Index, IndexDimensionMismatchError
 from knowlet.core.inline_tags import merge_with_inline_tags
@@ -67,6 +68,7 @@ from knowlet.core.mining.runner import reset_task_state, run_task
 from knowlet.core.mining.scheduler import MiningScheduler
 from knowlet.core.mining.task import MiningTask, Schedule, SourceSpec
 from knowlet.core.note import Note, is_safe_note_id
+from knowlet.core.portability import ImportReport
 from knowlet.core.quick_actions import (
     CreateNoteParams,
     QuickAction,
@@ -98,6 +100,7 @@ from knowlet.core.sync.drainer import RuntimeNotReadyError
 from knowlet.core.sync.note_bookkeeping import (
     mark_note_delete_intent,
     mark_note_dirty_for_push,
+    sync_configured,
     unmark_note_delete_intent,
 )
 from knowlet.core.url_capture import (
@@ -161,6 +164,11 @@ class ResolveMergeRequest(BaseModel):
     (closure-defined BaseModels regress to that, learned in 5.D)."""
 
     merged_text: str
+    # ``current_drive_revision`` from the conflict bundle the merge was
+    # built from. When sent, the push is conditional on it and a remote
+    # edit made while the merge editor was open answers 409 (re-open the
+    # merge) instead of being overwritten. Optional for older clients.
+    current_drive_revision: str | None = None
 
 
 class DevSeedConflictRequest(BaseModel):
@@ -785,6 +793,7 @@ class QuizQuestionPayload(BaseModel):
     user_disagrees: bool = False
     user_disagree_reason: str = ""
     card_id_after_reflux: str | None = None
+    grading_failed: bool = False
 
 
 class QuizSessionPayload(BaseModel):
@@ -1585,7 +1594,14 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     state.runtime.index.close()
                 index_mod.delete_index_db(vault.db_path)
             state.recover_from_bootstrap_error()
-            return {"changed": 0, "deleted": 0, "unchanged": 0, "recovered": True}
+            return {
+                "changed": 0,
+                "deleted": 0,
+                "unchanged": 0,
+                "skipped": [],
+                "reassigned": [],
+                "recovered": True,
+            }
         runtime = runtime_dep()
         v = runtime.vault
         cfg = runtime.config
@@ -1600,7 +1616,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             from knowlet.config import save_config as _save_cfg
 
             _save_cfg(v.root, cfg)
-        changed, deleted, unchanged = index_mod.reindex_vault(
+        result = index_mod.reindex_vault(
             v.root,
             v.db_path,
             backend,
@@ -1621,7 +1637,18 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         runtime.session.ctx.index = new_index
         if old_index is not new_index:
             old_index.close()
-        return {"changed": changed, "deleted": deleted, "unchanged": unchanged}
+        return {
+            "changed": result.changed,
+            "deleted": result.deleted,
+            "unchanged": result.unchanged,
+            # Note files that exist but couldn't be read (kept as indexed).
+            "skipped": [str(path) for path, _reason in result.skipped],
+            # Files that duplicated another note's id and got their own.
+            "reassigned": [
+                {"path": str(path), "old_id": old_id, "new_id": new_id}
+                for path, old_id, new_id in result.reassigned
+            ],
+        }
 
     @app.post("/api/system/doctor")
     def system_doctor(
@@ -2040,8 +2067,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             load_credentials,
         )
         from knowlet.core.sync.drive_client import DriveClient
-        from knowlet.core.sync.files import download_file
-        from knowlet.core.sync.frontmatter_merge import merge_notes
+        from knowlet.core.sync.files import RemoteVersionMismatchError, download_file
+        from knowlet.core.sync.frontmatter_merge import merge_notes, merge_updated_at
         from knowlet.core.sync.push import resolve_with_merge
         from knowlet.core.sync.state import SyncStateStore
         from knowlet.core.sync.status import DEV_FAKE_DRIVE_FILE_ID
@@ -2097,6 +2124,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 # corrupted-frontmatter sides synthesize fresh ULIDs;
                 # the canonical handle is whatever the user clicked.
                 merged_note.id = note_id
+                merged_note.updated_at = merge_updated_at(mine_note, theirs_note)
                 merged_bytes = merged_note.to_markdown().encode("utf-8")
                 tmp = local_path.with_suffix(local_path.suffix + ".tmp")
                 tmp.write_bytes(merged_bytes)
@@ -2137,6 +2165,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 merged_body=body.merged_text,
             )
             merged_note.id = note_id
+            # The merge is a new edit: an editor still holding the
+            # pre-merge text must get a 409 on its next save rather than
+            # silently overwrite the merge.
+            merged_note.updated_at = merge_updated_at(mine_note, theirs_note)
             merged_bytes = merged_note.to_markdown().encode("utf-8")
             try:
                 result = resolve_with_merge(
@@ -2146,7 +2178,16 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     drive_file_id=record.drive_file_id,
                     local_path=local_path,
                     merged_bytes=merged_bytes,
+                    expected_revision=body.current_drive_revision,
                 )
+            except RemoteVersionMismatchError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "the note changed on another device while you were merging; "
+                        "re-open the merge to include that change"
+                    ),
+                ) from exc
             except Exception as exc:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
@@ -2531,7 +2572,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             load_credentials,
         )
         from knowlet.core.sync.drive_client import DriveClient
-        from knowlet.core.sync.freshness import mark_freshness_synced
+        from knowlet.core.sync.freshness import (
+            capture_freshness_cursor,
+            mark_freshness_synced,
+        )
         from knowlet.core.sync.preflight import preflight_scan
         from knowlet.core.sync.state import SyncStateStore
 
@@ -2563,6 +2607,19 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
 
         store = SyncStateStore(vault.root)
         try:
+            # The realtime cursor saved after a clean scan must be taken
+            # BEFORE the scan lists Drive: one fetched afterwards would
+            # skip remote changes made while the scan was running.
+            cursor_ok = True
+            start_token: str | None = None
+            try:
+                start_token = capture_freshness_cursor(
+                    state_store=store,
+                    client_factory=drive_client_factory,
+                )
+            except Exception:
+                log.warning("preflight: could not read Drive change cursor", exc_info=True)
+                cursor_ok = False
             report = preflight_scan(
                 vault_root=vault.root,
                 state_store=store,
@@ -2577,10 +2634,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     _delete_local_vault_file_for_drive_deleted if runtime_ready else None
                 ),
             )
-            if _preflight_cleared_for_freshness(report):
+            if cursor_ok and _preflight_cleared_for_freshness(report):
                 mark_freshness_synced(
                     state_store=store,
                     client_factory=drive_client_factory,
+                    start_page_token=start_token,
                 )
         finally:
             store.close()
@@ -2992,10 +3050,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 cs_path = None
         else:
             cs_path = None
-        tok_path = credentials_path(
-            vault.root,
-            getattr(config.sync, "token_path", "") or None,
-        )
+        # Same resolution as every other sync route (it reads
+        # ``sync.token_path`` itself), so connect / disconnect never
+        # target a different file than the drainer and status checks.
+        tok_path = credentials_path(vault.root)
         return cs_path, tok_path
 
     # ---------------- sync mode (#107b → Sync v2) -----------------
@@ -3251,11 +3309,46 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
     def _drainer_on_conflict(note_id: str, _report: Any) -> None:
         _add_conflict_to_preflight(note_id, _report.drive_file_id)
 
+    def _update_config_in_place(live: KnowletConfig, fresh: KnowletConfig) -> None:
+        """Copy ``fresh`` into ``live`` field by field. Long-lived holders
+        (the runtime LLM client, background schedulers) keep references to
+        the section objects, so replacing a section would orphan them and
+        later settings changes would never reach them."""
+        for section in type(live).model_fields:
+            target = getattr(live, section)
+            source = getattr(fresh, section)
+            for name in type(source).model_fields:
+                setattr(target, name, getattr(source, name))
+
+    def _refresh_after_vault_file_pulled(entity_type: str, target: Path) -> None:
+        """Drive bytes just replaced a local vault file: refresh what the
+        running server cached from it (live settings, chat profile)."""
+        from knowlet.core.sync.tracked_files import CONFIG_SNAPSHOT_ENTITY_TYPE
+
+        if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
+            # config.toml was re-derived from the pulled snapshot.
+            with suppress(Exception):
+                _update_config_in_place(config, load_config(vault.root))
+        runtime = state.runtime
+        if runtime is not None and target == runtime.vault.profile_path:
+            with suppress(Exception):
+                runtime.user_profile = read_profile(runtime.vault.profile_path)
+
     def _materialize_drive_file(drive_file_id: str, brief: Any) -> str | None:
-        """#119 — pull a Drive file we've never seen, place it in
-        the local vault, write the sync_state row + index. Returns
-        the note id (or attachment filename, #121) on success, None
-        if anything broke (caller logs)."""
+        """#119 — pull a Drive file into the local vault, write the
+        sync_state row + index. Returns the note id (or attachment /
+        vault-file id, #121) when the local copy was written, None
+        when nothing was written (caller logs failures).
+
+        Never silently replaces local work: the row is re-read right
+        before writing, so a copy that turned dirty, is bound to a
+        different Drive file, or is pending deletion is left alone. A
+        local copy with no row at all (e.g. after a disconnect wiped
+        sync_state) is adopted when it matches Drive, and otherwise
+        queued for a first push, which reconciles it with this Drive
+        copy (conflict for notes, backed-up last-writer-wins for other
+        files). Any other overwrite backs the local file up first."""
+        from knowlet.core.backups import BackupStore
         from knowlet.core.note import Note, now_iso
         from knowlet.core.sync.credentials import (
             credentials_path,
@@ -3281,8 +3374,6 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         creds = load_credentials(credentials_path(vault.root))
         if creds is None:
             return None
-        service = DriveClient(creds).service()
-        body = download_file(service, drive_file_id)
         parsed = appdata_entity_from_drive_name(
             str(brief.name or ""),
             vault_root=vault.root,
@@ -3291,42 +3382,80 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         if parsed is None:
             return None
         entity_type, entity_id = parsed
-        if entity_type in SYNCABLE_VAULT_FILE_ENTITY_TYPES:
-            target = resolve_syncable_vault_file_path(vault.root, entity_type, entity_id)
-            if target is None:
-                return None
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(target)
-            if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
-                from knowlet.config import apply_synced_config_snapshot
+        service = DriveClient(creds).service()
+        body = download_file(service, drive_file_id)
 
-                fresh = apply_synced_config_snapshot(vault.root)
-                if fresh is not None:
-                    config.general = fresh.general
-                    config.llm = fresh.llm
-                    config.embedding = fresh.embedding
-                    config.retrieval = fresh.retrieval
-                    config.web_search = fresh.web_search
-                    config.sync = fresh.sync
-            if target == runtime.vault.profile_path:
-                with suppress(Exception):
-                    runtime.user_profile = read_profile(runtime.vault.profile_path)
+        def _record(dirty: bool = False, bound: bool = True) -> None:
             store = SyncStateStore(vault.root)
             try:
                 store.upsert_file_state(
                     FileState(
                         entity_type=entity_type,
                         entity_id=entity_id,
-                        drive_file_id=drive_file_id,
-                        last_known_etag=brief.head_revision_id,
-                        last_synced_at=now_iso(),
-                        dirty=False,
+                        drive_file_id=drive_file_id if bound else None,
+                        last_known_etag=brief.head_revision_id if bound else None,
+                        last_synced_at=now_iso() if bound else None,
+                        dirty=dirty,
                     )
                 )
             finally:
                 store.close()
+
+        def _may_write(local_exists: bool, same_as_drive: Callable[[], bool]) -> bool:
+            """Decide against the row as it is now (the scan listed rows
+            before downloading). Adopts / queues untracked local copies."""
+            store = SyncStateStore(vault.root)
+            try:
+                row = store.get_file_state(entity_type, entity_id)
+            finally:
+                store.close()
+            if row is not None:
+                return (
+                    not row.dirty
+                    and row.delete_intent is None
+                    and row.drive_file_id == drive_file_id
+                )
+            if not local_exists:
+                return True
+            if same_as_drive():
+                _record()
+            else:
+                log.warning(
+                    "sync: local %s %s differs from untracked Drive copy %s; "
+                    "queued for first push instead of overwriting it",
+                    entity_type,
+                    entity_id,
+                    drive_file_id,
+                )
+                _record(dirty=True, bound=False)
+            return False
+
+        def _replace_file(target: Path) -> None:
+            if (
+                target.exists()
+                and BackupStore(vault.root).backup_before_overwrite(entity_type, entity_id, target)
+                is None
+            ):
+                raise OSError(f"could not back up {target}; not replacing it with Drive's copy")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + ".tmp")
+            tmp.write_bytes(body)
+            tmp.replace(target)
+
+        if entity_type in SYNCABLE_VAULT_FILE_ENTITY_TYPES:
+            resolved = resolve_syncable_vault_file_path(vault.root, entity_type, entity_id)
+            if resolved is None:
+                return None
+            vault_file: Path = resolved
+            if not _may_write(vault_file.exists(), lambda: vault_file.read_bytes() == body):
+                return None
+            _replace_file(vault_file)
+            if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
+                from knowlet.config import apply_synced_config_snapshot
+
+                apply_synced_config_snapshot(vault.root)
+            _refresh_after_vault_file_pulled(entity_type, vault_file)
+            _record()
             return entity_id
         # #121 — non-markdown files are attachments. Recognized by
         # filename extension since the appData folder is flat and
@@ -3335,26 +3464,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         if entity_type == ATTACHMENT_ENTITY_TYPE:
             if entity_id in {"", ".", ".."} or Path(entity_id).name != entity_id:
                 return None
-            att_dir = runtime.vault.attachments_dir
-            att_dir.mkdir(parents=True, exist_ok=True)
-            target = att_dir / entity_id
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(target)
-            store = SyncStateStore(vault.root)
-            try:
-                store.upsert_file_state(
-                    FileState(
-                        entity_type=ATTACHMENT_ENTITY_TYPE,
-                        entity_id=entity_id,
-                        drive_file_id=drive_file_id,
-                        last_known_etag=brief.head_revision_id,
-                        last_synced_at=now_iso(),
-                        dirty=False,
-                    )
-                )
-            finally:
-                store.close()
+            target = runtime.vault.attachments_dir / entity_id
+            if not _may_write(target.exists(), lambda: target.read_bytes() == body):
+                return None
+            _replace_file(target)
+            _record()
             return entity_id
         if entity_type != NOTE_ENTITY_TYPE:
             return None
@@ -3377,40 +3491,60 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         # external input.
         if not is_safe_note_id(note.id):
             return None
+        entity_id = note.id
+        local_path = _resolve_note_local_path(note.id)
+        if local_path is None:
+            # Not indexed (yet): still never clobber a file already there.
+            with suppress(ValueError):
+                candidate = runtime.vault.resolve_note_path_from_index(
+                    f"{note.folder}/{note.filename}" if note.folder else note.filename
+                )
+                if candidate.exists():
+                    local_path = candidate
+
+        def _same_note() -> bool:
+            assert local_path is not None
+            try:
+                local = Note.from_file(local_path)
+            except (OSError, UnicodeDecodeError):
+                return False
+            return _same_note_content(local, note)
+
+        if not _may_write(local_path is not None, _same_note):
+            return None
         # Place into the vault honoring the ``folder`` frontmatter
-        # field (#120). None → root.
+        # field (#120). None → root. write_note backs up a file it
+        # replaces.
         folder = note.folder
         try:
-            written = runtime.vault.write_note(note, folder=folder)
+            runtime.vault.write_note(note, folder=folder)
         except ValueError:
             # Folder escaped vault root or similar — fall back to root.
             note.folder = None
-            written = runtime.vault.write_note(note)
+            runtime.vault.write_note(note)
         # Update sync_state so future preflights treat this as
         # tracked. last_known_etag from the brief (cheap; we just
         # fetched the file so we know its head).
-        store = SyncStateStore(vault.root)
-        try:
-            store.upsert_file_state(
-                FileState(
-                    entity_type=NOTE_ENTITY_TYPE,
-                    entity_id=note.id,
-                    drive_file_id=drive_file_id,
-                    last_known_etag=brief.head_revision_id,
-                    last_synced_at=now_iso(),
-                    dirty=False,
-                )
-            )
-        finally:
-            store.close()
+        _record()
         runtime.index.upsert_note(
             note,
             chunk_size=runtime.config.retrieval.chunk_size,
             chunk_overlap=runtime.config.retrieval.chunk_overlap,
         )
-        # Note: written is the path on disk; not needed to return.
-        del written
         return note.id
+
+    def _same_note_content(a: Note, b: Note) -> bool:
+        """Same user-visible note, ignoring bookkeeping (timestamps,
+        schema version, folder hint) that differs between devices."""
+        return (
+            a.title == b.title
+            and a.body == b.body
+            and list(a.tags) == list(b.tags)
+            and list(a.aliases) == list(b.aliases)
+            and a.status == b.status
+            and a.kind == b.kind
+            and a.source == b.source
+        )
 
     def _trash_local_for_drive_deleted(note_id: str) -> None:
         """#119 — Drive removed this note (another device deleted +
@@ -3575,6 +3709,9 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         synced_file_lookup=_drainer_synced_file_lookup,
         on_conflict=_drainer_on_conflict,
         on_synced=_drop_from_preflight,
+        on_file_pulled=lambda entity_type, _entity_id, path: _refresh_after_vault_file_pulled(
+            entity_type, path
+        ),
         untracked_sweep=_drainer_untracked_sweep,
         poll_interval=5.0,
     )
@@ -3928,7 +4065,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             llm=runtime.session.llm,
             registry=runtime.session.registry,
             ctx=session_ctx,
-            current_note_id=note.id,
+            # The URL id, not ``note.id``: a corrupted non-ULID note
+            # gets a fresh id on every read, so the tools' index lookup
+            # would miss (same rule as get_note / repair).
+            current_note_id=note_id,
         )
         # A6: seed prior clean turns so the model has conversation memory.
         for m in req.history:
@@ -3967,7 +4107,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     yield f"data: {json.dumps(event_to_dict(ReplyChunkEvent(text=text)), ensure_ascii=False)}\n\n"
                     yield f"data: {json.dumps(event_to_dict(TurnDoneEvent(final_text=text)), ensure_ascii=False)}\n\n"
                     return
-                if wants_current_note_edit_proposal(req.text):
+                # A pending diff is never replaced without the model's judgement.
+                if req.pending_edit is None and wants_current_note_edit_proposal(req.text):
                     call_id = "direct_propose_current_note_edit"
                     instruction = req.text
                     if req.history:
@@ -4186,7 +4327,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 return "reject_all_draft_diff", {}
             if wants_commit_note_draft(req.text):
                 return "commit_note_draft", {}
-            if wants_current_draft_edit_proposal(req.text):
+            # A pending diff is never replaced without the model's judgement.
+            if draft.pending_diff_body is None and wants_current_draft_edit_proposal(req.text):
                 instruction = req.text
                 if req.history:
                     prior = "\n".join(f"{m.role}: {m.content}" for m in req.history[-6:])
@@ -4649,15 +4791,16 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         """
         metas = runtime.index.list_notes(limit=None)
 
-        def _read_body(path_str: str) -> str:
+        def _read_links(path_str: str) -> tuple[Wikilink, ...]:
             # Relative index paths keep their folder ("sub/<id>.md");
-            # mirrors `knowlet graph export`.
-            return read_body_via_note(runtime.vault.resolve_note_path_from_index(path_str))
+            # mirrors `knowlet graph export`. ``note_links`` caches per
+            # file, so reopening the graph doesn't re-read the vault.
+            return note_links(runtime.vault.resolve_note_path_from_index(path_str)).links
 
         graph = build_graph(
             metas,
             folder_for=lambda path: _indexed_folder(runtime.vault, str(path)),
-            read_body=_read_body,
+            read_links=_read_links,
         )
         return GraphPayload(
             nodes=[
@@ -5304,7 +5447,22 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         Pydantic model. Raises 400 on invalid `kind` / missing fields."""
         kind = payload.params.get("kind")
         if kind == "create_note":
-            params: CreateNoteParams = CreateNoteParams.model_validate(payload.params)
+            raw = dict(payload.params)
+            folder = raw.get("folder")
+            if isinstance(folder, str):
+                # "journal/" names the folder journal; the validator
+                # would reject its empty last segment.
+                raw["folder"] = folder.rstrip("/")
+            try:
+                params: CreateNoteParams = CreateNoteParams.model_validate(raw)
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="; ".join(
+                        f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                        for err in exc.errors()
+                    ),
+                ) from exc
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -5984,6 +6142,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     user_disagrees=q.user_disagrees,
                     user_disagree_reason=q.user_disagree_reason,
                     card_id_after_reflux=q.card_id_after_reflux,
+                    grading_failed=q.grading_failed,
                 )
                 for q in session.questions
             ],
@@ -6089,7 +6248,9 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     detail=f"note file missing on disk: {path}",
                 )
             note = Note.from_file(path)
-            notes_for_llm.append((note.id, note.title, note.body))
+            # Index id, not ``note.id`` (random per read for a corrupted
+            # non-ULID note) — it is what the quiz stores and links to.
+            notes_for_llm.append((nid, note.title, note.body))
 
         try:
             questions = generate_quiz(runtime.llm, notes_for_llm, n=n)
@@ -6146,6 +6307,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         score, reason, missing = grade_answer(runtime.llm, q, req.user_answer)
         q.user_answer = req.user_answer
         q.ai_score = score
+        q.grading_failed = score is None
         q.ai_reason = reason
         q.ai_missing = missing
         store.save(session)
@@ -6798,6 +6960,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             create_note_draft_from_info,
         )
         from knowlet.core.digest_items import RawInfoStore
+        from knowlet.core.digest_review import DigestReviewError
 
         store = RawInfoStore(runtime.vault.digest_items_dir)
         try:
@@ -6814,6 +6977,12 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"raw info not found: {info_id}",
+            ) from exc
+        except DigestReviewError as exc:
+            # Already included / discarded: not an AI failure (502).
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
             ) from exc
         except RawInfoDraftError as exc:
             raise HTTPException(
@@ -7106,13 +7275,17 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
     def _list_favorites_enriched(
         runtime: ChatRuntime,
     ) -> list[dict[str, Any]]:
-        """Return favorites with title metadata. Prunes ids that no
-        longer point at a real note (silent self-cleanup)."""
+        """Return favorites with title metadata. Ids the index doesn't
+        know are hidden; they are pruned only once no live note file
+        carries them (the index may just be rebuilding)."""
         from knowlet.core.favorites import FavoritesStore
 
         store = FavoritesStore(vault_root=vault.root)
         existing = {n["id"] for n in runtime.index.list_notes()}
-        valid_ids = store.list(existing_ids=existing)
+        valid_ids = store.list(
+            existing_ids=existing,
+            note_exists=lambda nid: runtime.vault.find_note_path_by_id(nid) is not None,
+        )
         out: list[dict[str, Any]] = []
         for nid in valid_ids:
             meta = runtime.index.get_note_meta(nid)
@@ -7244,30 +7417,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         sibling-vault restore use ``knowlet vault import --mode
         restore`` on the CLI.
         """
-        from knowlet.core.portability import merge_directory
-
         tmp_path = await _spool_import_upload(file)
-        try:
-            walk_root = _unpack_for_merge(tmp_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        try:
-            existing_titles = _existing_note_titles(vault.root)
-            existing_ids = _existing_note_ids(vault.root)
-            # A knowlet-format export wraps notes in a top-level
-            # ``notes/`` folder; merge from that subfolder if it
-            # exists so we don't try to import .knowlet/* etc.
-            walk_target = walk_root / "notes" if (walk_root / "notes").is_dir() else walk_root
-            report = merge_directory(
-                source_dir=walk_target,
-                vault_root=vault.root,
-                existing_titles=existing_titles,
-                existing_ids=existing_ids,
-                dry_run=True,
-            )
-            return _import_report_to_json(report)
-        finally:
-            shutil_rmtree_safe(walk_root)
+        # Only the upload spooling is async; the rest blocks on disk
+        # (and, for the commit, on embeddings) — keep it off the loop.
+        report = await run_in_threadpool(_merge_uploaded_archive, tmp_path, dry_run=True)
+        return _import_report_to_json(report)
 
     @app.post("/api/vault/import")
     async def vault_import_endpoint(
@@ -7278,26 +7432,41 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         ``imported/YYYY-MM-DD/`` of the current vault. ID collisions
         skip (the live note wins); title collisions get an
         ``(imported)`` suffix."""
-        from knowlet.core.portability import merge_directory
-
         tmp_path = await _spool_import_upload(file)
+        report = await run_in_threadpool(_commit_import, tmp_path, runtime)
+        return _import_report_to_json(report)
+
+    def _merge_uploaded_archive(tmp_path: Path, *, dry_run: bool) -> ImportReport:
+        """Unzip the spooled upload, merge it, clean up. Blocking: the
+        import routes run it in the threadpool (a 3000-note import on
+        the event loop stalled every route for ~20 s)."""
+        from knowlet.core.portability import merge_into_vault
+
         try:
             walk_root = _unpack_for_merge(tmp_path)
         finally:
             tmp_path.unlink(missing_ok=True)
         try:
-            existing_titles = _existing_note_titles(vault.root)
-            existing_ids = _existing_note_ids(vault.root)
-            walk_target = walk_root / "notes" if (walk_root / "notes").is_dir() else walk_root
-            report = merge_directory(
-                source_dir=walk_target,
-                vault_root=vault.root,
-                existing_titles=existing_titles,
-                existing_ids=existing_ids,
-                dry_run=False,
-            )
+            return merge_into_vault(source_dir=walk_root, vault=vault, dry_run=dry_run)
         finally:
             shutil_rmtree_safe(walk_root)
+
+    def _commit_import(tmp_path: Path, runtime: ChatRuntime) -> ImportReport:
+        report = _merge_uploaded_archive(tmp_path, dry_run=False)
+        # Queue the new files for Drive push like every other write
+        # route; the drainer's untracked sweep only runs once a process.
+        # One store for the batch: per-note opens cost ~12 s on 3000 notes.
+        if report.created_note_ids and sync_configured(vault.root):
+            from knowlet.core.sync.state import SyncStateStore
+
+            store = SyncStateStore(vault.root)
+            try:
+                for note_id in report.created_note_ids:
+                    mark_note_dirty_for_push(vault.root, note_id, store=store)
+            finally:
+                store.close()
+        for filename in report.written_attachments:
+            _mark_attachment_dirty_for_push(filename)
 
         # Re-index so the new notes show up in tree / search. Same DB file
         # and backend, so the live runtime.index sees the new rows as-is —
@@ -7314,38 +7483,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             note_paths=list(runtime.vault.iter_note_paths()),
             vault=runtime.vault,
         )
-        return _import_report_to_json(report)
-
-    def _existing_note_titles(vault_root: Path) -> list[str]:
-        out: list[str] = []
-        notes_dir = vault_root / "notes"
-        if not notes_dir.exists():
-            return out
-        from knowlet.core.note import Note as _Note
-
-        for p in notes_dir.rglob("*.md"):
-            with suppress(Exception):
-                note = _Note.from_file(p)
-                if note.title:
-                    out.append(note.title)
-        return out
-
-    def _existing_note_ids(vault_root: Path) -> list[str]:
-        """All note ids currently in the vault. Used to skip
-        ID-collisions during import (so re-importing one's own
-        backup doesn't create duplicates)."""
-        out: list[str] = []
-        notes_dir = vault_root / "notes"
-        if not notes_dir.exists():
-            return out
-        from knowlet.core.note import Note as _Note
-
-        for p in notes_dir.rglob("*.md"):
-            with suppress(Exception):
-                note = _Note.from_file(p)
-                if note.id:
-                    out.append(note.id)
-        return out
+        return report
 
     def shutil_rmtree_safe(p: Path) -> None:
         import shutil as _shutil

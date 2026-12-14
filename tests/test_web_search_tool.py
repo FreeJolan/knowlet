@@ -1,5 +1,6 @@
 """Tests for the LLM-callable `web_search` and `fetch_url` tools."""
 
+import socket
 from pathlib import Path
 
 import httpx
@@ -156,6 +157,24 @@ def test_web_search_provider_network_error_returns_error(tmp_path: Path, monkeyp
 # -------------------------------------------------- fetch_url tool
 
 
+def _serve_pages(monkeypatch, fake_get) -> None:
+    """fetch_url streams through url_capture.fetch_bounded, so fake the
+    network below httpx: requests go to ``fake_get(self, url)`` and every
+    host resolves to a public address (the SSRF guard runs)."""
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        lambda self, request: fake_get(None, str(request.url)),
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))
+        ],
+    )
+
+
 def test_fetch_url_extracts_body(tmp_path: Path, monkeypatch):
     html = (
         "<html><head><title>Test Article</title></head>"
@@ -165,7 +184,7 @@ def test_fetch_url_extracts_body(tmp_path: Path, monkeypatch):
     def fake_get(self, url, **kw):
         return httpx.Response(200, text=html, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve_pages(monkeypatch, fake_get)
     ctx = _ctx(tmp_path, WebSearchConfig())
     out = fetch_url_tool.TOOL.handler({"url": "https://example.com/x"}, ctx)
     assert out["title"] == "Test Article"
@@ -191,9 +210,8 @@ def test_fetch_url_rejects_empty(tmp_path: Path):
 def test_fetch_url_extraction_failure_returns_error(tmp_path: Path, monkeypatch):
     """JS-heavy / paywall page → trafilatura extracts < 80 chars → tool
     surfaces a clear error so the LLM tries another result."""
-    monkeypatch.setattr(
-        httpx.Client,
-        "get",
+    _serve_pages(
+        monkeypatch,
         lambda self, url, **kw: httpx.Response(
             200,
             text="<html><body></body></html>",
@@ -218,9 +236,8 @@ def test_fetch_url_truncates_long_body(tmp_path: Path, monkeypatch):
         f"<html><head><title>Long</title></head>"
         f"<body><article><p>{long_body}</p></article></body></html>"
     )
-    monkeypatch.setattr(
-        httpx.Client,
-        "get",
+    _serve_pages(
+        monkeypatch,
         lambda self, url, **kw: httpx.Response(200, text=html, request=httpx.Request("GET", url)),
     )
     ctx = _ctx(tmp_path, WebSearchConfig())

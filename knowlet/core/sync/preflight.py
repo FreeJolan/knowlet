@@ -335,6 +335,18 @@ def preflight_scan(
                 if brief.head_revision_id and brief.head_revision_id == row.last_known_etag:
                     synced += 1
                     continue
+                # ``rows`` was listed when the scan started; a save since
+                # then flipped the row dirty and must not be pulled over.
+                current = state_store.get_file_state(row.entity_type, row.entity_id)
+                if current is not None and current.dirty:
+                    dirty += 1
+                    continue
+                if (
+                    current is None
+                    or current.delete_intent is not None
+                    or current.drive_file_id != row.drive_file_id
+                ):
+                    continue
                 try:
                     materialized_id = materialize_drive_file(row.drive_file_id, brief)
                     if materialized_id:
@@ -422,22 +434,21 @@ def preflight_scan(
         # appData not currently tracked in sync_state gets pulled
         # down. Skip heartbeat files (those aren't notes).
         #
-        # A Drive file whose name maps to a note that already has a
+        # A Drive file whose name maps to an entity that already has a
         # sync_state row (bound to another Drive id, or pending its
         # first push) is a duplicate copy, e.g. left by a first push
-        # whose response was lost. Materializing it would overwrite the
-        # local note with that copy and steal the row; push_note's first
-        # push reconciles same-name copies instead. Non-note types have
-        # no such reconciliation, so they keep the materialize path.
+        # whose response was lost or created by another device.
+        # Materializing it would overwrite the local file with that copy
+        # and steal the row; the first push reconciles same-name copies
+        # instead (notes raise a conflict, other files settle with a
+        # backup of the losing side).
         if drive_files is not None and materialize_drive_file is not None:
             from knowlet.core.sync.heartbeat import HEARTBEAT_SUFFIX
             from knowlet.core.sync.namespace import name_belongs_to_vault
-            from knowlet.core.sync.push import NOTE_ENTITY_TYPE, appdata_entity_from_drive_name
+            from knowlet.core.sync.push import appdata_entity_from_drive_name
 
             known_drive_ids = {row.drive_file_id for row in rows if row.drive_file_id}
-            tracked_note_ids = {
-                row.entity_id for row in rows if row.entity_type == NOTE_ENTITY_TYPE
-            }
+            tracked_entities = {(row.entity_type, row.entity_id) for row in rows}
             for file_id, brief in drive_files.items():
                 if file_id in known_drive_ids:
                     continue
@@ -450,14 +461,11 @@ def preflight_scan(
                     vault_root=state_store.vault_root,
                     allow_legacy_flat_json=True,
                 )
-                if (
-                    parsed is not None
-                    and parsed[0] == NOTE_ENTITY_TYPE
-                    and parsed[1] in tracked_note_ids
-                ):
+                if parsed is not None and parsed in tracked_entities:
                     logger.warning(
-                        "preflight: skipping duplicate Drive copy %s of tracked note %s",
+                        "preflight: skipping duplicate Drive copy %s of tracked %s %s",
                         file_id,
+                        parsed[0],
                         parsed[1],
                     )
                     continue

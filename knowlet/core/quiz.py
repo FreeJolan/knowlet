@@ -99,6 +99,9 @@ class QuizQuestion:
     user_disagrees: bool = False
     user_disagree_reason: str = ""
     card_id_after_reflux: str | None = None
+    # The answer was submitted but could not be graded (LLM down, empty or
+    # malformed reply): ai_score stays None and the totals leave it out.
+    grading_failed: bool = False
 
 
 @dataclass
@@ -246,12 +249,13 @@ def grade_answer(
     llm: LLMLike,
     question: QuizQuestion,
     user_answer: str,
-) -> tuple[int, str, list[str]]:
+) -> tuple[int | None, str, list[str]]:
     """Grade one user answer. Returns (score 1..5, reason, missing[]).
 
-    Mutates nothing; caller assigns the result back onto QuizQuestion.
-    Missing the LLM step or a malformed reply degrades to score=3 +
-    reason='(grading failed)' so the quiz session can finish."""
+    Mutates nothing; caller assigns the result back onto QuizQuestion and
+    sets ``grading_failed = score is None``. A failed LLM call or an empty /
+    malformed reply returns score=None + reason='(grading failed: ...)' so
+    the quiz can finish without counting an ungraded answer as correct."""
     if not user_answer.strip():
         # ADR-0014 §4.1: no answer = no credit. We don't even round-trip
         # this through the LLM — saves a token.
@@ -270,19 +274,18 @@ def grade_answer(
             temperature=0.1,
         )
     except Exception as exc:
-        return PASS_QUESTION_SCORE, f"(grading failed: {exc})", []
+        return None, f"(grading failed: {exc})", []
     raw = (getattr(msg, "content", "") or "").strip()
     if not raw:
-        return PASS_QUESTION_SCORE, "(grading failed: empty LLM reply)", []
+        return None, "(grading failed: empty LLM reply)", []
     try:
         payload = _parse_strict_json(raw)
     except (json.JSONDecodeError, ValueError):
-        return PASS_QUESTION_SCORE, f"(grading failed: malformed JSON: {raw[:120]!r})", []
-    score_raw = payload.get("score")
+        return None, f"(grading failed: malformed JSON: {raw[:120]!r})", []
     try:
-        score = int(score_raw) if score_raw is not None else PASS_QUESTION_SCORE
-    except (TypeError, ValueError):
-        score = PASS_QUESTION_SCORE
+        score = int(payload["score"])
+    except (KeyError, TypeError, ValueError):
+        return None, f"(grading failed: no numeric score: {payload.get('score')!r})", []
     score = max(MIN_QUESTION_SCORE, min(MAX_QUESTION_SCORE, score))
     reason = str(payload.get("reason") or "").strip()
     missing_raw = payload.get("missing") or []
@@ -300,6 +303,8 @@ def aggregate_score(session: QuizSession) -> None:
     n_correct counts per-question score ≥ 3.
     n_disagreement counts user_disagrees flags.
     cards_created counts non-null card_id_after_reflux.
+    Questions whose grading failed are left out of n (in session_score)
+    and of n_correct: they were never scored.
     """
     questions = session.questions
     n = len(questions)
@@ -310,8 +315,11 @@ def aggregate_score(session: QuizSession) -> None:
         session.cards_created = 0
         session.session_score = 0
         return
-    total = sum(int(q.ai_score or 0) for q in questions)
-    session.session_score = round((total / (n * MAX_QUESTION_SCORE)) * 100)
+    scored = [q for q in questions if not q.grading_failed]
+    total = sum(int(q.ai_score or 0) for q in scored)
+    session.session_score = (
+        round((total / (len(scored) * MAX_QUESTION_SCORE)) * 100) if scored else 0
+    )
     session.n_correct = sum(1 for q in questions if (q.ai_score or 0) >= PASS_QUESTION_SCORE)
     session.n_disagreement = sum(1 for q in questions if q.user_disagrees)
     session.cards_created = sum(1 for q in questions if q.card_id_after_reflux)

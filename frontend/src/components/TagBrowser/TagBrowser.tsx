@@ -102,21 +102,22 @@ export function TagBrowser({
   }, [tagsQuery.data]);
 
   const treeRef = useRef<TreeApi<RowData> | null>(null);
-  // Track container size so react-arborist (which is virtualized) gets
-  // explicit width / height. The browser-default `100%` doesn't satisfy
-  // its sizing API.
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  // Track the size of the area under the header so react-arborist
+  // (which is virtualized) gets explicit width / height. The
+  // browser-default `100%` doesn't satisfy its sizing API. A callback ref
+  // (state) because that area only mounts once the tags have loaded.
+  const [treeArea, setTreeArea] = useState<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 240, height: 600 });
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!treeArea) return;
+    // Reports the current size once on observe, then on every resize.
     const ro = new ResizeObserver(() => {
-      setSize({ width: el.clientWidth, height: el.clientHeight });
+      setSize({ width: treeArea.clientWidth, height: treeArea.clientHeight });
     });
-    ro.observe(el);
+    ro.observe(treeArea);
     return () => ro.disconnect();
-  }, []);
+  }, [treeArea]);
 
   // Honor pendingTag: open the tag (and its parents on the path), select
   // it, scroll into view. We need to expand each path segment first
@@ -201,26 +202,28 @@ export function TagBrowser({
   // ------------------------------------------------------------------- render
 
   return (
-    <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {headerBar}
-      <Tree<RowData>
-        ref={treeRef}
-        data={data}
-        openByDefault={false}
-        rowHeight={28}
-        width={size.width}
-        height={size.height}
-        // arborist's drag-drop is irrelevant for this view; disable.
-        disableDrag
-        disableDrop
-        onActivate={(node) => {
-          if (node.data.kind === "note" && node.data.noteId) {
-            onSelectNote(node.data.noteId);
-          }
-        }}
-      >
-        {Row}
-      </Tree>
+      <div ref={setTreeArea} className="min-h-0 flex-1 overflow-hidden">
+        <Tree<RowData>
+          ref={treeRef}
+          data={data}
+          openByDefault={false}
+          rowHeight={28}
+          width={size.width}
+          height={size.height}
+          // arborist's drag-drop is irrelevant for this view; disable.
+          disableDrag
+          disableDrop
+          onActivate={(node) => {
+            if (node.data.kind === "note" && node.data.noteId) {
+              onSelectNote(node.data.noteId);
+            }
+          }}
+        >
+          {Row}
+        </Tree>
+      </div>
     </div>
   );
 }

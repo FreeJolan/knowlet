@@ -98,13 +98,17 @@ try {
       templates.some((tpl) => tpl.title === "meeting template"),
       `meeting template should be created — got ${JSON.stringify(templates)}`,
     );
+    // The tree refreshes when the create request returns. This is the
+    // backend's first index write, which imports torch through the text
+    // splitter in dev backends: ~6 s on a CI runner, 9-10 s under the
+    // full parallel suite. The packaged sidecar excludes torch.
     await page.waitForFunction(
       () =>
         Array.from(document.querySelectorAll('[role="tree"] .group')).some(
           (el) => (el.textContent ?? "").trim() === "meeting template",
         ),
       null,
-      { timeout: 8000, polling: 100 },
+      { timeout: 30000, polling: 100 },
     );
   });
 

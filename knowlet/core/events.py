@@ -50,6 +50,8 @@ class ReplyDoneEvent:
 
     type: Literal["reply_done"] = "reply_done"
     final_text: str = ""
+    # The provider cut the reply off (``response.incomplete``).
+    incomplete: bool = False
 
 
 @dataclass

@@ -58,11 +58,19 @@ export function DigestFolderCommitDialog({
   );
   const rowCount = useMemo(() => countRows(data), [data]);
   const selectedId = `folder:${selectedFolder}`;
+  // The tree is virtualized and needs a pixel height. Cap it by the
+  // window so the dialog (and its confirm button) stays on screen with
+  // many folders; past the cap the tree scrolls inside.
+  const windowHeight = useWindowHeight(open);
+  const treeHeight = Math.min(
+    Math.max(260, rowCount * 30 + 8),
+    Math.max(120, Math.floor(windowHeight * 0.45)),
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="z-[80] max-w-xl rounded-md"
+        className="z-[80] max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto rounded-md"
         data-testid="digest-folder-dialog"
       >
         <DialogHeader>
@@ -75,8 +83,13 @@ export function DigestFolderCommitDialog({
         </DialogHeader>
 
         <div
-          className="min-h-[320px] rounded-md border p-2"
-          style={{ borderColor: "var(--line)", background: "var(--bg)" }}
+          className="rounded-md border p-2"
+          style={{
+            borderColor: "var(--line)",
+            background: "var(--bg)",
+            // Room for the tree (+ padding and border) while it loads.
+            minHeight: treeHeight + 18,
+          }}
           data-testid="digest-folder-tree"
         >
           {tree.isLoading ? (
@@ -88,7 +101,7 @@ export function DigestFolderCommitDialog({
               data={data}
               openByDefault
               width="100%"
-              height={Math.max(260, rowCount * 30 + 8)}
+              height={treeHeight}
               rowHeight={30}
               indent={16}
               selection={selectedId}
@@ -191,6 +204,18 @@ function FolderRow({
       </button>
     </div>
   );
+}
+
+function useWindowHeight(active: boolean): number {
+  const [height, setHeight] = useState(() => window.innerHeight);
+  useEffect(() => {
+    if (!active) return;
+    const update = () => setHeight(window.innerHeight);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [active]);
+  return height;
 }
 
 function normalizeFolder(folder: string): string {

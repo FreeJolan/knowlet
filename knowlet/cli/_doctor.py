@@ -7,6 +7,7 @@ existing callers keep working.
 
 from __future__ import annotations
 
+from rich.markup import escape
 from rich.table import Table
 
 from knowlet.cli._common import console
@@ -22,7 +23,8 @@ def print_doctor(results: list[tuple[str, str, str]]) -> None:
     table.add_column("check", style="bold")
     table.add_column("detail", overflow="fold")
     for status, name, detail in results:
-        table.add_row(icons[status], name, detail)
+        # Details carry paths, titles and exception text, not markup.
+        table.add_row(icons[status], escape(name), escape(detail))
     console.print(table)
     failures = sum(1 for r in results if r[0] == "fail")
     warnings = sum(1 for r in results if r[0] == "warn")

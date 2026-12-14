@@ -24,6 +24,9 @@
  *     editor has no unsaved input. With unsaved input the editor keeps it;
  *     its next save is based on the old version, so it lands in the 409
  *     path above rather than silently reverting the newer content.
+ *   - Loading a note (first time, or back to it) waits while a write for
+ *     it is still pending: until it lands the cache holds the version it
+ *     replaces.
  *
  * Save triggers:
  *   - onChange  → bodyRef.current = next; mark dirty; scheduleSave (800 ms)
@@ -31,7 +34,12 @@
  *   - noteId change → flushSave for the previous note before remount
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import GithubSlugger from "github-slugger";
 import { Columns2, Eye, Pen, Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -46,6 +54,7 @@ import {
   removeFavorite,
   setNoteKind,
   updateNote,
+  updateNoteFromLatest,
 } from "@/api/client";
 import type { TemplateSummary } from "@/api/client";
 import type { NoteFull, NoteKind, TreeFolder } from "@/api/types";
@@ -73,8 +82,13 @@ import {
   type UnsavedRecovery,
 } from "./unsavedRecovery";
 import { noteTitleClashesIn } from "@/lib/findCollision";
-import { registerNoteTitleWriter } from "@/lib/noteWrites";
+import {
+  pendingNoteWrites,
+  registerNoteTitleWriter,
+  waitForPendingNoteMutations,
+} from "@/lib/noteWrites";
 import { normalizeNoteTitle } from "@/lib/noteTitle";
+import { localDate } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
 
 import { AliasChipStrip } from "./AliasChipStrip";
@@ -104,6 +118,7 @@ function updateNoteTitleInTree(
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 800;
+const DETACHED_EDIT_MUTATION_KEY = ["note-view", "detached-edit"] as const;
 const VIEW_MODE_STORAGE_KEY = "knowlet:view-mode";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -192,6 +207,9 @@ export function NoteView({
     },
     enabled: !!noteId,
   });
+  // A write for `noteId` that hasn't landed yet (queued, in flight, or in
+  // a retry back-off) — see the prime effect below.
+  const writesPending = useIsMutating(pendingNoteWrites(noteId)) > 0;
 
   // ---- Per-note save state, all kept in refs so the editor doesn't
   // re-mount on every keystroke. ----
@@ -248,8 +266,16 @@ export function NoteView({
   const propsCollapse = usePropertiesCollapsed(note.data?.id ?? null);
   // CM6 view + preview-scroll-container refs for split-mode sync.
   // viewRef is set once per note (key remount in MarkdownEditor) via
-  // onViewMount. previewWrapperRef hooks the [data-testid] wrapper.
+  // onViewMount, and cleared when that editor unmounts. `editorView`
+  // mirrors it as state so effects that bind to the view re-run when a
+  // new one mounts (one render after the note switch that caused it).
+  // previewWrapperRef hooks the [data-testid] wrapper.
   const editorViewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const onViewMount = useCallback((view: EditorView | null) => {
+    editorViewRef.current = view;
+    setEditorView(view);
+  }, []);
   const previewWrapperRef = useRef<HTMLDivElement | null>(null);
   // The preview pane shows the editor's body — mirror it into state when
   // we change modes / when the user clicks back into the editor pane after
@@ -362,6 +388,48 @@ export function NoteView({
     },
     [qc, resetToServer],
   );
+
+  // A conflict merge was written to disk. resolve-merge can keep the
+  // note's `updated_at`, so the cache-change effect below would read the
+  // refetched note as the version the editor already holds and keep the
+  // pre-merge text, which the next autosave then writes over the merge.
+  // Load the merged file explicitly, queued behind any in-flight write.
+  const reloadAfterMerge = useCallback(() => {
+    const id = loadedIdRef.current;
+    if (!id) return;
+    const token = loadTokenRef.current;
+    void enqueueNoteWrite(id, async () => {
+      const fresh = await qc.fetchQuery({
+        queryKey: QK.note(id),
+        queryFn: () => getNote(id),
+        staleTime: 0,
+      });
+      noteVersionsRef.current.set(id, fresh.updated_at);
+      lastSentRef.current.delete(id);
+      if (loadedIdRef.current !== id || loadTokenRef.current !== token) return;
+      // Text typed before the merge that never reached the disk is not
+      // part of it: keep it for the user instead of dropping it.
+      const unsaved =
+        bodyRef.current !== lastSavedRef.current &&
+        bodyRef.current !== fresh.body
+          ? bodyRef.current
+          : null;
+      if (unsaved !== null) saveUnsavedRecovery(id, unsaved);
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      resetToServer(id, fresh);
+      lastSentRef.current.set(id, contentKey({ ...metaOf(fresh), body: fresh.body }));
+      setSavingState("idle");
+      if (unsaved !== null) {
+        setConflict({ noteId: id, recovery: loadUnsavedRecovery(id) });
+      }
+    }).catch(() => {
+      // The backend just answered the merge; if it is unreachable now,
+      // the editor's next save reports that.
+    });
+  }, [qc, resetToServer]);
 
   const runWrite = useCallback(
     (w: NoteWrite): Promise<NoteWriteResult> =>
@@ -764,6 +832,14 @@ export function NoteView({
     const data = note.data;
     if (!data) return;
     if (loadedIdRef.current !== data.id) {
+      // The cache still predates a write for this note that hasn't landed
+      // (e.g. the save flushed when the user switched away moments ago).
+      // Loading it now would show text without that write and base the
+      // next save on the version it replaces — refused as "changed on
+      // disk". Wait: the write updates the cache, and `writesPending`
+      // flipping back re-runs this effect. (Checked live, not from the
+      // render: a remounted view's predecessor flushes after our render.)
+      if (qc.isMutating(pendingNoteWrites(data.id)) > 0) return;
       loadTokenRef.current += 1;
       loadedIdRef.current = data.id;
       bodyRef.current = data.body;
@@ -814,7 +890,7 @@ export function NoteView({
     // old version and is refused, which reloads while keeping that input.
     if (!clean && !converged) return;
     resetToServer(data.id, data);
-  }, [note.data, qc, moveBase, resetToServer]);
+  }, [note.data, writesPending, qc, moveBase, resetToServer]);
 
   // A refused save for this note may have set text aside while another
   // note was open (the flush that runs when switching notes).
@@ -847,6 +923,59 @@ export function NoteView({
     setConflict(null);
   }, []);
 
+  // An image upload / template insert finished after its editor closed
+  // (the user switched notes): its placeholder marker went to disk with
+  // the switch-time save. Patch the saved note once our own writes for it
+  // (that save, any retry) have landed, under the per-note write lock and
+  // conditional on the copy read, so concurrent text is never reverted.
+  const detachedEditM = useMutation({
+    mutationKey: DETACHED_EDIT_MUTATION_KEY,
+    mutationFn: async (v: { id: string; marker: string; replacement: string }) => {
+      await waitForPendingNoteMutations(qc, v.id, {
+        ignoreKey: DETACHED_EDIT_MUTATION_KEY,
+      });
+      return updateNoteFromLatest(v.id, (latest) => {
+        const at = latest.body.indexOf(v.marker);
+        if (at < 0) throw new Error("placeholder no longer in the note");
+        return {
+          title: latest.title,
+          tags: latest.tags,
+          aliases: latest.aliases ?? [],
+          body:
+            latest.body.slice(0, at) +
+            v.replacement +
+            latest.body.slice(at + v.marker.length),
+        };
+      });
+    },
+    onSuccess: (data, v) => {
+      noteVersionsRef.current.set(v.id, data.updated_at);
+      lastSentRef.current.delete(v.id);
+      qc.setQueryData<NoteFull>(QK.note(v.id), (prev) =>
+        prev ? { ...prev, ...data, folder: prev.folder } : data,
+      );
+    },
+  });
+  const patchDetached = detachedEditM.mutate;
+  const applyDetachedEdit = useCallback(
+    (id: string, marker: string, replacement: string) => {
+      const view = editorViewRef.current;
+      if (view && loadedIdRef.current === id) {
+        // The note is open again in a new editor: edit it there and let
+        // autosave take it from here.
+        const at = view.state.doc.toString().indexOf(marker);
+        if (at >= 0) {
+          view.dispatch({
+            changes: { from: at, to: at + marker.length, insert: replacement },
+          });
+        }
+        return;
+      }
+      patchDetached({ id, marker, replacement });
+    },
+    [patchDetached],
+  );
+
   // Persist the user's view-mode choice across reloads.
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -855,35 +984,16 @@ export function NoteView({
   }, [viewMode]);
 
   // Split-mode scroll sync: bind only when both panes are mounted +
-  // visible. Re-runs on view-mode toggle and on note swap (the
-  // editor view-ref changes via the `key={note.data.id}` remount).
+  // visible. Re-runs on view-mode toggle and whenever a new editor view
+  // mounts (note swap remounts it via `key={note.data.id}`).
   // The detail of which pane is "active" + how lines map to elements
   // lives in `scrollSync.ts`; this effect just owns the lifetime.
   useEffect(() => {
-    if (viewMode !== "split") return;
-    if (!noteId) return;
-    let teardown: (() => void) | null = null;
-    // The CM view sets editorViewRef inside onViewMount, which fires
-    // *after* this effect's first run. Poll briefly until both refs
-    // populate. requestAnimationFrame is enough — CM mounts within
-    // a frame of the parent's commit.
-    let cancelled = false;
-    const tryAttach = () => {
-      if (cancelled) return;
-      const view = editorViewRef.current;
-      const previewEl = previewWrapperRef.current;
-      if (view && previewEl) {
-        teardown = attachScrollSync({ view, previewEl });
-        return;
-      }
-      requestAnimationFrame(tryAttach);
-    };
-    tryAttach();
-    return () => {
-      cancelled = true;
-      teardown?.();
-    };
-  }, [viewMode, noteId]);
+    if (viewMode !== "split" || !editorView) return;
+    const previewEl = previewWrapperRef.current;
+    if (!previewEl) return;
+    return attachScrollSync({ view: editorView, previewEl });
+  }, [viewMode, editorView]);
 
   // When entering preview/split mode, snapshot the latest editor body.
   // (In edit-only mode the preview isn't rendered, so we don't need to.)
@@ -1054,7 +1164,8 @@ export function NoteView({
   const substituteForSlash = useMemo(
     () => (body: string) => {
       const title = note.data?.title ?? "";
-      const today = new Date().toISOString().slice(0, 10);
+      // Local date, like the backend's `date.today()`.
+      const today = localDate();
       // Match the backend's regex shape so behaviour is consistent.
       return body.replace(
         /\{\{\s*([a-zA-Z_][\w-]*)\s*\}\}/g,
@@ -1138,7 +1249,9 @@ export function NoteView({
       </div>
     );
   }
-  if (note.isLoading) {
+  // Not loaded yet, or waiting for a pending write first (prime effect):
+  // no editor to type into a copy that is about to be replaced.
+  if (note.isLoading || (writesPending && loadedIdRef.current !== noteId)) {
     return <div className="p-6 text-sm text-muted-foreground">{t("tree.loading")}</div>;
   }
   if (note.isError && !note.data) {
@@ -1156,6 +1269,8 @@ export function NoteView({
     );
   }
   if (!note.data) return null;
+  const hasTags = note.data.tags.length > 0;
+  const hasAliases = (note.data.aliases ?? []).length > 0;
 
   return (
     <div className="kn-paper flex h-full flex-col">
@@ -1294,6 +1409,7 @@ export function NoteView({
               noteTitle={note.data?.title ?? ""}
               open={mergeOpen}
               onOpenChange={setMergeOpen}
+              onMerged={reloadAfterMerge}
             />
             <ViewModeToggle value={viewMode} onChange={setViewMode} t={t} />
           </div>
@@ -1322,78 +1438,42 @@ export function NoteView({
             onToggle={propsCollapse.toggle}
           />
         </div>
-        {/* Row C — chips: tags │ aliases (only when ≥1 of either) */}
-        {(note.data.tags.length > 0 || (note.data.aliases ?? []).length > 0) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <TagChipStrip
-              tags={note.data.tags}
-              noteId={note.data.id}
-              onAdd={(tag) => addTag(note.data.id, tag)}
-              onRemove={(tag) => removeTag(note.data.id, tag)}
+        {/* Row C — chips: tags │ aliases. With neither, the strips show
+         *  just their add buttons (the discoverable empty state). One
+         *  block in every state: adding the first chip must not remount
+         *  the strip, or its open input closes mid-entry. */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <TagChipStrip
+            tags={note.data.tags}
+            noteId={note.data.id}
+            onAdd={(tag) => addTag(note.data.id, tag)}
+            onRemove={(tag) => removeTag(note.data.id, tag)}
+          />
+          {hasTags === hasAliases && (
+            <span
+              aria-hidden="true"
+              style={{
+                display: "inline-block",
+                width: 1,
+                height: 14,
+                background: "var(--line)",
+                margin: "0 4px",
+              }}
             />
-            {note.data.tags.length > 0 && (note.data.aliases ?? []).length > 0 && (
-              <span
-                aria-hidden="true"
-                style={{
-                  display: "inline-block",
-                  width: 1,
-                  height: 14,
-                  background: "var(--line)",
-                  margin: "0 4px",
-                }}
-              />
-            )}
-            <AliasChipStrip
-              aliases={note.data.aliases ?? []}
-              noteId={note.data.id}
-              onAdd={(alias) => addAlias(note.data.id, alias)}
-              onRemove={(alias) => removeAlias(note.data.id, alias)}
-            />
-          </div>
-        )}
+          )}
+          <AliasChipStrip
+            aliases={note.data.aliases ?? []}
+            noteId={note.data.id}
+            onAdd={(alias) => addAlias(note.data.id, alias)}
+            onRemove={(alias) => removeAlias(note.data.id, alias)}
+          />
+        </div>
         {/* Row D — Properties expanded: only created + full source URL */}
         <PropertiesContent
           collapsed={propsCollapse.collapsed}
           source={note.data.source ?? null}
           createdAt={note.data.created_at}
         />
-        {/* Empty-state affordance: when both tags + aliases are empty,
-         *  give the user discoverable add buttons. Per design these
-         *  could be ghosts in the kicker; for v1 we render them as a
-         *  separate compact row right after kicker so the chip-strip
-         *  state machinery (input edit / IME) can be reused without
-         *  splitting the components. */}
-        {note.data.tags.length === 0 &&
-          (note.data.aliases ?? []).length === 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <TagChipStrip
-                tags={note.data.tags}
-                noteId={note.data.id}
-                onAdd={(tag) => addTag(note.data.id, tag)}
-                onRemove={() => {
-                  /* no-op — empty */
-                }}
-              />
-              <span
-                aria-hidden="true"
-                style={{
-                  display: "inline-block",
-                  width: 1,
-                  height: 14,
-                  background: "var(--line)",
-                  margin: "0 4px",
-                }}
-              />
-              <AliasChipStrip
-                aliases={note.data.aliases ?? []}
-                noteId={note.data.id}
-                onAdd={(alias) => addAlias(note.data.id, alias)}
-                onRemove={() => {
-                  /* no-op — empty */
-                }}
-              />
-            </div>
-          )}
       </header>
       {/* Both panes are ALWAYS mounted — we toggle visibility via the
         * `hidden` class instead of conditionally rendering. Two wins:
@@ -1431,9 +1511,10 @@ export function NoteView({
             fetchTemplateBody={fetchTemplateBodyForSlash}
             substituteTemplate={substituteForSlash}
             templateSlashLabels={templateSlashLabels}
-            onViewMount={(view) => {
-              editorViewRef.current = view;
-            }}
+            onViewMount={onViewMount}
+            onDetachedReplace={(marker, replacement) =>
+              applyDetachedEdit(note.data.id, marker, replacement)
+            }
           />
         </div>
         {viewMode === "split" && (

@@ -16,6 +16,7 @@ from typing import Annotated
 
 import typer
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 
@@ -47,18 +48,18 @@ def _resolve_note_id(vault: Vault, idx: Index, note_id_or_prefix: str) -> tuple[
         rows = idx.list_notes(limit=None)
         matches = [r for r in rows if r["id"].startswith(note_id_or_prefix)]
         if len(matches) == 0:
-            err_console.print(f"[red]no note matches[/red] {note_id_or_prefix!r}")
+            err_console.print(f"[red]no note matches[/red] {escape(repr(note_id_or_prefix))}")
             raise typer.Exit(code=2)
         if len(matches) > 1:
             err_console.print(
-                f"[red]ambiguous prefix[/red] {note_id_or_prefix!r} matches "
+                f"[red]ambiguous prefix[/red] {escape(repr(note_id_or_prefix))} matches "
                 f"{len(matches)} notes; pass a longer prefix"
             )
             raise typer.Exit(code=2)
         meta = matches[0]
     path = vault.resolve_note_path_from_index(meta["path"])
     if not path.exists():
-        err_console.print(f"[red]note file missing on disk:[/red] {path}")
+        err_console.print(f"[red]note file missing on disk:[/red] {escape(str(path))}")
         raise typer.Exit(code=2)
     note = Note.from_file(path)
     return note.id, note.title, note.body
@@ -112,13 +113,13 @@ def quiz_run(
 
     console.print(
         f"[dim]Generating {n} questions over[/dim] "
-        + ", ".join(f"[bold]《{t}》[/bold]" for t in note_titles)
+        + ", ".join(f"[bold]《{escape(t)}》[/bold]" for t in note_titles)
         + "[dim]…[/dim]"
     )
     try:
         questions = generate_quiz(llm, notes_for_llm, n=n)
     except Exception as exc:
-        err_console.print(f"[red]generation failed:[/red] {exc}")
+        err_console.print(f"[red]generation failed:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from None
 
     session = QuizSession(
@@ -135,7 +136,7 @@ def quiz_run(
         console.print(
             Panel(
                 Markdown(q.question),
-                title=f"[{i}/{len(questions)}] {q.type}",
+                title=f"[{i}/{len(questions)}] {escape(q.type)}",
                 border_style="cyan",
             )
         )
@@ -145,14 +146,21 @@ def quiz_run(
         score, reason, missing = grade_answer(llm, q, answer)
         q.user_answer = answer
         q.ai_score = score
+        q.grading_failed = score is None
         q.ai_reason = reason
         q.ai_missing = missing
-        color = "green" if score >= 4 else ("yellow" if score >= 3 else "red")
-        console.print(f"[{color}]score: {score}/5[/{color}] · {reason}")
-        if missing:
-            console.print("[dim]missing:[/dim] " + " · ".join(f"[dim]{m}[/dim]" for m in missing))
-        if score < 3:
+        if score is None:
+            console.print(f"[yellow]not graded[/yellow] · {reason}")
             console.print(f"[dim]reference:[/dim] {q.reference_answer}")
+            continue
+        color = "green" if score >= 4 else ("yellow" if score >= 3 else "red")
+        console.print(f"[{color}]score: {score}/5[/{color}] · {escape(reason)}")
+        if missing:
+            console.print(
+                "[dim]missing:[/dim] " + " · ".join(f"[dim]{escape(m)}[/dim]" for m in missing)
+            )
+        if score < 3:
+            console.print(f"[dim]reference:[/dim] {escape(q.reference_answer)}")
 
     aggregate_score(session)
     console.print()

@@ -91,6 +91,60 @@ def test_desktop_parent_pid_env_parser(monkeypatch):
     assert _desktop_parent_pid_from_env() is None
 
 
+def _record_watchdog_starts(monkeypatch) -> list[bool]:
+    import knowlet.cli.main as main_mod
+
+    starts: list[bool] = []
+    monkeypatch.setattr(
+        main_mod, "_start_desktop_parent_watchdog_from_env", lambda **_kw: starts.append(True)
+    )
+    return starts
+
+
+def _desktop_vault(tmp_path, monkeypatch) -> None:
+    from knowlet.config import KnowletConfig, save_config
+    from knowlet.core.vault import Vault
+
+    v = Vault(tmp_path)
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    save_config(v.root, cfg)
+    monkeypatch.setenv("KNOWLET_VAULT", str(tmp_path))
+    monkeypatch.setenv(DESKTOP_PARENT_PID_ENV, "4242")
+
+
+def test_desktop_launched_sync_connect_watches_the_desktop(tmp_path, monkeypatch):
+    """The desktop runs `sync connect` as a child that waits up to 5 min for
+    OAuth consent; it must exit once the app quits, like the `web` sidecar."""
+    from knowlet.core.sync import oauth
+
+    _desktop_vault(tmp_path, monkeypatch)
+    starts = _record_watchdog_starts(monkeypatch)
+
+    def consent_timed_out(**_kwargs):
+        raise oauth.OAuthFlowError("consent timed out")
+
+    monkeypatch.setattr(oauth, "run_connect_flow", consent_timed_out)
+
+    result = runner.invoke(app, ["sync", "connect"])
+
+    assert result.exit_code == 1, result.output
+    assert starts == [True]
+
+
+def test_web_starts_the_desktop_watchdog_once(tmp_path, monkeypatch):
+    _desktop_vault(tmp_path, monkeypatch)
+    starts = _record_watchdog_starts(monkeypatch)
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *_a, **_kw: None))
+
+    result = runner.invoke(app, ["web", "--port", "0"])
+
+    assert result.exit_code == 0, result.output
+    assert starts == [True]
+
+
 # ----------------------------------------------------------------- sub-apps
 
 

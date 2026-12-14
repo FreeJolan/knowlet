@@ -910,7 +910,10 @@ def test_push_vault_file_keeps_dirty_when_file_changes_during_upload(
             path.write_text('{"v": 2, "saved": "during upload"}', encoding="utf-8")
             return _meta("rev-NEW", id_="FID-CARD")
 
-        with patch("knowlet.core.sync.push.upload_new_file", side_effect=_upload):
+        with (
+            patch("knowlet.core.sync.push.find_appdata_files_by_name", return_value=[]),
+            patch("knowlet.core.sync.push.upload_new_file", side_effect=_upload),
+        ):
             push_vault_file(
                 service=object(),
                 state=state,

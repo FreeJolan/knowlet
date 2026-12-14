@@ -36,6 +36,7 @@ import type { NoteFull, QuickAction, QuickActionPayload } from "@/api/types";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { KindChip } from "@/components/KindChip";
 import { TemplateCreateDialog } from "@/components/Templates/TemplateCreateDialog";
+import { apiErrorDetail } from "@/lib/apiError";
 import { imeSafeKeyHandler } from "@/lib/imeSafe";
 import { QK } from "@/lib/queryClient";
 
@@ -97,6 +98,16 @@ export function QuickActionsManager({ open, onClose, onRan }: ManagerProps) {
   const list = actionsQuery.data ?? [];
   const editorOpen = creating || editing !== null;
   const runningActionId = runMut.isPending ? runMut.variables : null;
+  // A refused run / delete leaves the list as it was; say why.
+  const listError = runMut.isError
+    ? t("quickActions.runFailed", {
+        detail: apiErrorDetail(runMut.error, String(runMut.error)),
+      })
+    : deleteMut.isError
+      ? t("quickActions.deleteFailed", {
+          detail: apiErrorDetail(deleteMut.error, String(deleteMut.error)),
+        })
+      : null;
 
   return (
     <Dialog
@@ -157,6 +168,17 @@ export function QuickActionsManager({ open, onClose, onRan }: ManagerProps) {
             {t("quickActions.newAction")}
           </button>
         </div>
+
+        {listError && (
+          <div
+            role="alert"
+            data-testid="quick-actions-error"
+            className="text-destructive px-5 py-2 text-xs"
+            style={{ borderBottom: "1px solid var(--line-soft)" }}
+          >
+            {listError}
+          </div>
+        )}
 
         {/* Body — list of actions or empty hint */}
         <div className="max-h-[60vh] overflow-y-auto">
@@ -237,7 +259,10 @@ export function QuickActionsManager({ open, onClose, onRan }: ManagerProps) {
                     {/* Action buttons */}
                     <button
                       type="button"
-                      onClick={() => runMut.mutate(a.id)}
+                      onClick={() => {
+                        deleteMut.reset();
+                        runMut.mutate(a.id);
+                      }}
                       aria-label={t("quickActions.run")}
                       title={t("quickActions.run")}
                       disabled={runMut.isPending}
@@ -282,6 +307,7 @@ export function QuickActionsManager({ open, onClose, onRan }: ManagerProps) {
                             t("quickActions.deleteConfirm", { name: a.name }),
                           )
                         ) {
+                          runMut.reset();
                           deleteMut.mutate(a.id);
                         }
                       }}
@@ -392,6 +418,11 @@ function QuickActionEditor({ mode, initial, onClose }: EditorProps) {
     },
   });
   const isPending = createMut.isPending || updateMut.isPending;
+  const saveError = createMut.isError
+    ? createMut.error
+    : updateMut.isError
+      ? updateMut.error
+      : null;
   const selectedTemplate = (templates.data ?? []).find((tpl) => tpl.id === contentTemplateId);
   const inheritedKind = selectedTemplate?.kind ?? "knowledge";
 
@@ -593,6 +624,17 @@ function QuickActionEditor({ mode, initial, onClose }: EditorProps) {
           </div>
         </div>
 
+        {saveError && (
+          <div
+            role="alert"
+            data-testid="editor-error"
+            className="text-destructive px-5 pb-3 text-xs"
+          >
+            {t("quickActions.saveFailed", {
+              detail: apiErrorDetail(saveError, String(saveError)),
+            })}
+          </div>
+        )}
         <div
           className="flex items-center gap-3 px-5 py-3"
           style={{

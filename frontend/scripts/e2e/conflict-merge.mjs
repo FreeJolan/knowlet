@@ -11,6 +11,12 @@
  * Also covers the global "Use mine for everything" toolbar shortcut
  * — important because that's the small-red persona's escape hatch.
  *
+ * 2026-12 audit (SYNC-5): the save carries the bundle's
+ * current_drive_revision; when the backend answers 409 because the
+ * note changed on Drive while the merge was open, the dialog reloads
+ * the newer remote instead of closing, and the retry carries the new
+ * revision.
+ *
  * HEADLESS=0 keeps Chromium visible for the dogfood pass.
  */
 
@@ -34,7 +40,16 @@ const REMOTE_TEXT = [
   "shared tail",
 ].join("\n");
 
+const REMOTE_TEXT_MOVED = [
+  "shared prefix line",
+  "THEIRS edited again",
+  "shared tail",
+].join("\n");
+
 let resolveBody = null;
+const resolveBodies = [];
+// Flipped by the first save: another device edited the note meanwhile.
+let remoteMoved = false;
 
 await page.route("**/api/sync/note-status/**", async (route) => {
   await route.fulfill({
@@ -59,8 +74,8 @@ await page.route("**/api/sync/conflict-bundle/**", async (route) => {
       note_id: "test-note",
       drive_file_id: "DRIVE-FID",
       local_text: LOCAL_TEXT,
-      remote_text: REMOTE_TEXT,
-      current_drive_revision: "rev-NEW",
+      remote_text: remoteMoved ? REMOTE_TEXT_MOVED : REMOTE_TEXT,
+      current_drive_revision: remoteMoved ? "rev-NEWER" : "rev-NEW",
       last_known_revision: "rev-OLD",
       local_modified_at: "2026-05-10T14:32:00Z",
       remote_modified_at: "2026-05-10T17:08:00Z",
@@ -71,6 +86,19 @@ await page.route("**/api/sync/conflict-bundle/**", async (route) => {
 
 await page.route("**/api/sync/resolve-merge/**", async (route) => {
   resolveBody = route.request().postDataJSON();
+  resolveBodies.push(resolveBody);
+  if (resolveBodies.length === 1) {
+    remoteMoved = true;
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        detail:
+          "the note changed on another device while you were merging; re-open the merge to include that change",
+      }),
+    });
+    return;
+  }
   await route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -213,6 +241,34 @@ try {
     );
   });
 
+  await runTest("save after a remote edit reloads the merge instead of overwriting", async () => {
+    await breath();
+    await page.locator('[data-testid="merge-save"]').click();
+    const theirs = page.locator('[data-testid="merge-hunk-theirs-0"]');
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="merge-hunk-theirs-0"]')
+          ?.textContent?.includes("THEIRS edited again") ?? false,
+      null,
+      { timeout: 3000 },
+    );
+    assert(
+      await page.locator('[data-testid="conflict-merge-dialog"]').isVisible(),
+      "dialog must stay open after a 409",
+    );
+    assert(
+      resolveBodies[0]?.current_drive_revision === "rev-NEW",
+      `first save must carry the bundle revision, got ${JSON.stringify(resolveBodies[0])}`,
+    );
+    assert(
+      ((await theirs.textContent()) ?? "").includes("THEIRS edited again"),
+      "theirs column must show the newer remote",
+    );
+    // Choices reset against the new hunks; pick mine again.
+    await page.locator('[data-testid="merge-all-mine"]').click();
+  });
+
   await runTest("Save sends merged text and closes dialog", async () => {
     await breath();
     await page.locator('[data-testid="merge-save"]').click();
@@ -223,6 +279,10 @@ try {
     assert(
       typeof resolveBody.merged_text === "string",
       "merged_text not in body",
+    );
+    assert(
+      resolveBody.current_drive_revision === "rev-NEWER",
+      `retry must carry the reloaded revision, got ${JSON.stringify(resolveBody.current_drive_revision)}`,
     );
     // After "all mine" → result equals the local text exactly.
     assert(

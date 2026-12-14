@@ -9,11 +9,13 @@ test_web_portability.py.
 from __future__ import annotations
 
 import json
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from knowlet.config import KnowletConfig, save_config
 from knowlet.core.note import Note, new_id
 from knowlet.core.portability import (
     MANIFEST_FILENAME,
@@ -172,6 +174,52 @@ def test_restore_rejects_non_knowlet_zip(tmp_path: Path) -> None:
         )
 
 
+# ----------------------------------------------------- secrets
+
+
+def _vault_with_secret_config(tmp_path: Path) -> Vault:
+    v = _seeded_vault(tmp_path)
+    cfg = KnowletConfig()
+    cfg.llm.api_key = "sk-llm-secret"
+    cfg.llm.model = "keep-this-model"
+    cfg.web_search.brave_api_key = "brave-secret"
+    cfg.web_search.tavily_api_key = "tavily-secret"
+    # No sync snapshot: the seeded fake sync_credentials.json isn't loadable.
+    save_config(v.root, cfg, sync_snapshot=False)
+    return v
+
+
+def test_export_keeps_api_keys_out_of_the_archive(tmp_path: Path) -> None:
+    # The archive is a plain 0644 file users share as a backup; the
+    # plaintext keys in config.toml must not ride along.
+    v = _vault_with_secret_config(tmp_path)
+    archive = tmp_path / "vault.zip"
+    build_export_archive(vault_root=v.root, output_path=archive)
+    with zipfile.ZipFile(archive, "r") as zf:
+        blobs = {n: zf.read(n) for n in zf.namelist()}
+    for name, data in blobs.items():
+        for secret in (b"sk-llm-secret", b"brave-secret", b"tavily-secret"):
+            assert secret not in data, f"{secret!r} leaked via {name}"
+    # The non-secret settings still travel so a restore keeps them.
+    restored = tomllib.loads(blobs[".knowlet/config.toml"].decode("utf-8"))
+    assert restored["llm"]["model"] == "keep-this-model"
+    assert "api_key" not in restored["llm"]
+
+
+def test_restore_makes_config_owner_only(tmp_path: Path) -> None:
+    # Archives made before the scrub still carry keys: whatever lands
+    # in the restored config.toml must not be world-readable.
+    archive = tmp_path / "old-export.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(MANIFEST_FILENAME, '{"schema_version": 1}')
+        zf.writestr(".knowlet/config.toml", '[llm]\napi_key = "sk-old"\n')
+        zf.writestr("notes/a.md", "# a\n")
+    target = tmp_path / "restored"
+    restore_archive(archive_path=archive, target_dir=target, dry_run=False)
+    mode = (target / ".knowlet" / "config.toml").stat().st_mode & 0o777
+    assert mode == 0o600, oct(mode)
+
+
 # ----------------------------------------------------- merge
 
 
@@ -196,6 +244,40 @@ def test_merge_synthesizes_frontmatter_for_plain_md(tmp_path: Path) -> None:
     note = Note.from_file(imported[0])
     assert note.title == "External"
     assert note.frontmatter_status == "valid"
+
+
+def test_merge_titles_obsidian_notes_from_their_filenames(tmp_path: Path) -> None:
+    # Obsidian keeps the title in the filename ([[Quantum entanglement]]
+    # links resolve by it). Priority: frontmatter title, first H1, stem.
+    v = _seeded_vault(tmp_path)
+    src = tmp_path / "obsidian"
+    src.mkdir()
+    (src / "Quantum entanglement.md").write_text(
+        "Spooky action at a distance.\n\n## Bell tests\n", encoding="utf-8"
+    )
+    (src / "Reading list.md").write_text("---\ntags: [books]\n---\n- Dune\n", encoding="utf-8")
+    (src / "Tagged heading.md").write_text(
+        "---\ntags: [x]\n---\n# Heading wins\n\nbody\n", encoding="utf-8"
+    )
+    (src / "Has title.md").write_text(
+        "---\ntitle: Frontmatter wins\n---\n# Not this\n", encoding="utf-8"
+    )
+    (src / "Broken yaml.md").write_text("---\ntitle: [oops\n---\nbody\n", encoding="utf-8")
+    report = merge_directory(
+        source_dir=src,
+        vault_root=v.root,
+        existing_titles=["alpha", "beta"],
+        dry_run=False,
+    )
+    assert report.notes_created == 5
+    titles = {Note.from_file(p).title for p in (v.notes_dir / "imported").rglob("*.md")}
+    assert titles == {
+        "Quantum entanglement",
+        "Reading list",
+        "Heading wins",
+        "Frontmatter wins",
+        "Broken yaml",
+    }
 
 
 def test_merge_renames_title_collisions(tmp_path: Path) -> None:
@@ -315,6 +397,76 @@ def test_merge_skips_id_collisions(tmp_path: Path) -> None:
     imported = list((v.notes_dir / "imported").rglob("*.md"))
     assert len(imported) == 1
     assert duplicate_id not in imported[0].name
+
+
+def test_cli_merge_of_own_export_adds_no_duplicates_or_templates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `vault export` → `vault import --mode merge` must behave like the
+    # web import: same-id notes skip, `notes/_templates/` stays out.
+    from typer.testing import CliRunner
+
+    from knowlet.cli.main import app
+
+    v = Vault(tmp_path / "v")
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    save_config(v.root, cfg)
+    monkeypatch.setenv("KNOWLET_VAULT", str(v.root))
+    for title in ("alpha", "beta"):
+        v.write_note(Note(id=new_id(), title=title, body=f"{title} body"))
+    tpl_dir = v.notes_dir / "_templates"
+    tpl_dir.mkdir()
+    tpl = Note(id=new_id(), title="daily", body="# {{date}}\n")
+    (tpl_dir / f"{tpl.id}.md").write_text(tpl.to_markdown(), encoding="utf-8")
+    archive = tmp_path / "x.zip"
+
+    runner = CliRunner()
+    r = runner.invoke(app, ["vault", "export", str(archive)])
+    assert r.exit_code == 0, r.output
+    r = runner.invoke(app, ["vault", "import", str(archive), "--mode", "merge"])
+    assert r.exit_code == 0, r.output
+
+    assert not (v.notes_dir / "imported").exists(), list((v.notes_dir / "imported").rglob("*"))
+    ids = [Note.from_file(p).id for p in v.iter_note_paths()]
+    assert len(ids) == len(set(ids)) == 3
+
+
+def test_cli_merge_queues_new_notes_for_drive_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The web import marks merged notes dirty; the CLI merge must leave the
+    # same sync trail, or the notes wait for the next web session's sweep.
+    from typer.testing import CliRunner
+
+    from knowlet.cli.main import app
+    from knowlet.core.sync.state import SyncStateStore
+    from tests.test_sync_vault_files import _seed_creds
+
+    v = Vault(tmp_path / "v")
+    v.init_layout()
+    cfg = KnowletConfig()
+    cfg.embedding.backend = "dummy"
+    cfg.embedding.dim = 32
+    save_config(v.root, cfg)
+    _seed_creds(v)
+    monkeypatch.setenv("KNOWLET_VAULT", str(v.root))
+    src = tmp_path / "obsidian"
+    src.mkdir()
+    (src / "Quantum entanglement.md").write_text("spooky\n", encoding="utf-8")
+
+    r = CliRunner().invoke(app, ["vault", "import", str(src), "--mode", "merge"])
+    assert r.exit_code == 0, r.output
+
+    [path] = list(v.iter_note_paths())
+    store = SyncStateStore(v.root)
+    try:
+        row = store.get_file_state("note", Note.from_file(path).id)
+    finally:
+        store.close()
+    assert row is not None and row.dirty
 
 
 # ----------------------------------------------------- round-trip

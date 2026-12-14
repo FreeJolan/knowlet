@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 
 from knowlet.cli._common import (
     console,
@@ -91,7 +92,7 @@ def graph_export(
             Path(output).write_text(text, encoding="utf-8")
             console.print(
                 f"[green]wrote[/green] {len(graph.nodes)} nodes / "
-                f"{len(graph.edges)} edges → {output}"
+                f"{len(graph.edges)} edges → {escape(output)}"
             )
     finally:
         idx.close()

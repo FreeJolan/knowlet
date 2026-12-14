@@ -70,12 +70,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { apiErrorDetail } from "@/lib/apiError";
 import { QK } from "@/lib/queryClient";
 
 import { DigestFolderCommitDialog } from "./DigestFolderCommitDialog";
 import { DigestDraftNoteSurface } from "./DigestDraftNoteSurface";
 import { DigestSourcePanel } from "./DigestSourcePanel";
-import { useRawInfoChat } from "./useRawInfoChat";
+import { type DraftEditProposal, useRawInfoChat } from "./useRawInfoChat";
 
 interface Props {
   open: boolean;
@@ -910,6 +911,19 @@ function draftToEdit(draft: RawInfoDraftResult["draft"]): DraftEdit {
   };
 }
 
+// An AI edit proposal the server keeps on the draft until it is accepted
+// or rejected (Commit is refused meanwhile).
+function pendingDiffFromDraft(draft: DraftSummary): DraftEditProposal | null {
+  if (draft.pending_diff_body == null) return null;
+  return {
+    id: `pending-${draft.id}`,
+    draftId: draft.id,
+    oldBody: draft.pending_diff_base ?? draft.body ?? "",
+    newBody: draft.pending_diff_body,
+    changed: true,
+  };
+}
+
 function normalizeDraftEdit(edit: DraftEdit) {
   return {
     title: edit.title,
@@ -1019,6 +1033,14 @@ function ReviewOverlay({
   useEffect(() => {
     draftResultRef.current = draftResult;
   }, [draftResult]);
+
+  const itemIdRef = useRef<string | null>(item?.id ?? null);
+  // Items whose draft is being generated; the user may move between
+  // items while that runs.
+  const [draftingIds, setDraftingIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    itemIdRef.current = item?.id ?? null;
+  }, [item?.id]);
 
   useEffect(() => {
     draftSaveStateRef.current = draftSaveState;
@@ -1168,15 +1190,29 @@ function ReviewOverlay({
   );
 
   const draftMut = useMutation({
-    mutationFn: async () => {
-      if (!item) throw new Error("No Raw Info item selected");
-      return createRawInfoDraft(item.id, {
+    mutationFn: async (infoId: string) =>
+      createRawInfoDraft(infoId, {
         history: chatHistoryForRequest(messages),
+      }),
+    onMutate: (infoId) => {
+      setDraftingIds((ids) => new Set(ids).add(infoId));
+    },
+    onSettled: (_result, _err, infoId) => {
+      setDraftingIds((ids) => {
+        const next = new Set(ids);
+        next.delete(infoId);
+        return next;
       });
     },
-    onSuccess: (result) => {
-      const edit = draftToEdit(result.draft);
+    onSuccess: (result, infoId) => {
       rememberDraft(result.draft, latestSaveSeqRef.current);
+      void qc.invalidateQueries({ queryKey: ["digest-items"] });
+      void qc.invalidateQueries({ queryKey: ["digest-status"] });
+      // The review may have moved on while the AI worked. The draft then
+      // waits in the cache for its own item; showing it here would let
+      // Commit settle the wrong item.
+      if (infoId !== itemIdRef.current) return;
+      const edit = draftToEdit(result.draft);
       setDraftResult(result);
       setCommitResult(null);
       setDraftEdit(edit);
@@ -1185,11 +1221,10 @@ function ReviewOverlay({
       setDraftSaveState("idle");
       setStageTab("draft");
       setDraftError(null);
-      void qc.invalidateQueries({ queryKey: ["digest-items"] });
-      void qc.invalidateQueries({ queryKey: ["digest-status"] });
     },
-    onError: (err) => {
-      setDraftError(err instanceof Error ? err.message : t("digest.draftFailed"));
+    onError: (err, infoId) => {
+      if (infoId !== itemIdRef.current) return;
+      setDraftError(apiErrorDetail(err, t("digest.draftFailed")));
     },
   });
 
@@ -1235,7 +1270,7 @@ function ReviewOverlay({
       clearSavedIdleTimer();
       draftSaveStateRef.current = "error";
       setDraftSaveState("error");
-      setDraftError(err instanceof Error ? err.message : t("digest.draftSaveFailed"));
+      setDraftError(apiErrorDetail(err, t("digest.draftSaveFailed")));
     },
   });
   const saveDraftMutateRef = useRef(saveDraftMut.mutate);
@@ -1277,7 +1312,7 @@ function ReviewOverlay({
       setDraftError(null);
     },
     onError: (err) => {
-      setDraftError(err instanceof Error ? err.message : t("digest.draftDiffFailed"));
+      setDraftError(apiErrorDetail(err, t("digest.draftDiffFailed")));
     },
   });
 
@@ -1300,7 +1335,7 @@ function ReviewOverlay({
       setDraftError(null);
     },
     onError: (err) => {
-      setDraftError(err instanceof Error ? err.message : t("digest.draftDiffFailed"));
+      setDraftError(apiErrorDetail(err, t("digest.draftDiffFailed")));
     },
   });
 
@@ -1336,7 +1371,7 @@ function ReviewOverlay({
       }, 120);
     },
     onError: (err) => {
-      setDraftError(err instanceof Error ? err.message : t("digest.commitFailed"));
+      setDraftError(apiErrorDetail(err, t("digest.commitFailed")));
     },
   });
 
@@ -1358,7 +1393,7 @@ function ReviewOverlay({
     },
     onError: (err) => {
       settledDraftIdRef.current = null;
-      setDraftError(err instanceof Error ? err.message : t("digest.discardFailed"));
+      setDraftError(apiErrorDetail(err, t("digest.discardFailed")));
     },
   });
 
@@ -1392,6 +1427,7 @@ function ReviewOverlay({
     });
     setDraftEdit(edit);
     setDraftEditorRevision((revision) => revision + 1);
+    setPendingDiff(pendingDiffFromDraft(draft));
     draftSaveStateRef.current = "idle";
     setDraftSaveState("idle");
     setStageTab("draft");
@@ -1401,13 +1437,24 @@ function ReviewOverlay({
   useEffect(() => {
     if (!proposal) return;
     if (proposal.changed) {
+      // The server saved this diff on the draft; mirror it in the cached
+      // copy so it comes back when the user returns to this item.
+      qc.setQueryData<DraftSummary>(["draft", proposal.draftId], (cached) =>
+        cached
+          ? {
+              ...cached,
+              pending_diff_base: proposal.oldBody,
+              pending_diff_body: proposal.newBody,
+            }
+          : cached,
+      );
       setPendingDiff(proposal);
       setStageTab("draft");
     } else {
       setDraftError(proposal.reason || proposal.summary || t("digest.noDraftDiff"));
       clearProposal();
     }
-  }, [clearProposal, proposal, t]);
+  }, [clearProposal, proposal, qc, t]);
 
   const persistedDraftEdit = draftResult ? draftToEdit(draftResult.draft) : null;
   const draftChanged =
@@ -1500,6 +1547,7 @@ function ReviewOverlay({
   }
 
   const hasExistingDraft = Boolean(draftResult || item.note_draft_id);
+  const draftingThisItem = draftingIds.has(item.id);
   const isReviewBusy = status === "streaming" || Boolean(reviewTransition);
   const commitDisabledReason =
     !draftResult
@@ -1669,14 +1717,14 @@ function ReviewOverlay({
                   ) : (
                     <button
                       type="button"
-                      disabled={draftMut.isPending || status === "streaming"}
-                      onClick={() => draftMut.mutate()}
+                      disabled={draftingThisItem || status === "streaming"}
+                      onClick={() => draftMut.mutate(item.id)}
                       className="inline-flex items-center gap-1.5 rounded border px-3 py-2 text-xs disabled:opacity-50"
                       style={{ borderColor: "var(--accent)", color: "var(--ink)" }}
                       data-testid="digest-settle-draft"
                     >
                       <Sparkles className="size-3.5" />
-                      {draftMut.isPending ? t("digest.creatingDraft") : t("digest.settleDraft")}
+                      {draftingThisItem ? t("digest.creatingDraft") : t("digest.settleDraft")}
                     </button>
                   )}
                 </div>
@@ -1726,7 +1774,11 @@ function ReviewOverlay({
                 </div>
               )}
               {draftError && (
-                <div className="mt-4 text-xs" style={{ color: "var(--danger, #c0392b)" }}>
+                <div
+                  className="mt-4 text-xs"
+                  style={{ color: "var(--danger, #c0392b)" }}
+                  data-testid="digest-draft-error"
+                >
                   {draftError}
                 </div>
               )}

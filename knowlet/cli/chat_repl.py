@@ -49,14 +49,18 @@ def run_chat(
     try:
         runtime, report = bootstrap_chat(vault, cfg)
     except ChatNotReadyError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=2) from exc
     except IndexDimensionMismatchError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=2) from exc
 
     if report.pruned_conversations:
         console.print(f"[dim]archived {report.pruned_conversations} old conversation log(s)[/dim]")
+    for path in report.reindex_skipped:
+        err_console.print(
+            f"[yellow]could not read {escape(str(path))}; not reindexed[/yellow]", soft_wrap=True
+        )
 
     console.print(
         Panel.fit(
@@ -90,7 +94,7 @@ def run_chat(
             try:
                 _stream_turn_to_console(runtime, user_text)
             except Exception as exc:
-                err_console.print(f"[red]LLM error:[/red] {exc}")
+                err_console.print(f"[red]LLM error:[/red] {escape(str(exc))}")
                 continue
     finally:
         if save_after:
@@ -132,7 +136,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
     if name == "reindex":
         from knowlet.core.index import reindex_vault as _reindex
 
-        changed, deleted, unchanged = _reindex(
+        reindexed = _reindex(
             runtime.vault.root,
             runtime.vault.db_path,
             runtime.backend,
@@ -146,8 +150,19 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
         runtime.index.connect()
         runtime.ctx.index = runtime.index
         console.print(
-            f"[dim]reindex: {changed} updated, {deleted} removed, {unchanged} unchanged[/dim]"
+            f"[dim]reindex: {reindexed.changed} updated, {reindexed.deleted} removed, "
+            f"{reindexed.unchanged} unchanged[/dim]"
         )
+        for path, old_id, new_id in reindexed.reassigned:
+            console.print(
+                f"[yellow]{escape(str(path))} duplicated note {old_id}; "
+                f"gave it its own id {new_id}[/yellow]",
+                soft_wrap=True,
+            )
+        for path, reason in reindexed.skipped:
+            err_console.print(
+                f"[red]could not read {escape(str(path))}: {escape(reason)}[/red]", soft_wrap=True
+            )
         return True, False
     if name == "doctor":
         results = run_doctor_checks(
@@ -192,8 +207,8 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                     )
                     table.add_row(
                         task.id[:8] + "…",
-                        task.name,
-                        sched,
+                        escape(task.name),
+                        escape(sched),
                         "yes" if task.enabled else "no",
                     )
                 console.print(table)
@@ -209,7 +224,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                     print_ambiguous_id(exc)
                     return True, False
                 if task is None:
-                    console.print(f"[red]task not found:[/red] {args[1]}")
+                    console.print(f"[red]task not found:[/red] {escape(args[1])}")
                 else:
                     report = _run(
                         task,
@@ -226,7 +241,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
             if not tasks:
                 console.print("[dim]no enabled tasks[/dim]")
             for task in tasks:
-                console.print(f"[bold]{task.name}[/bold] ({task.id[:8]}…)")
+                console.print(f"[bold]{escape(task.name)}[/bold] ({task.id[:8]}…)")
                 report = _run(
                     task,
                     runtime.vault,
@@ -237,7 +252,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                 _render_run_report(report)
         else:
             console.print(
-                f"[yellow]unknown :mining subcommand: {sub}  "
+                f"[yellow]unknown :mining subcommand: {escape(sub)}  "
                 f"(use list | run <id> | run-all)[/yellow]"
             )
         return True, False
@@ -254,7 +269,12 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                 table.add_column("source", style="cyan", overflow="fold")
                 table.add_column("when", style="dim")
                 for d in drafts:
-                    table.add_row(d.id[:8] + "…", d.title, (d.source or "")[:60], d.created_at)
+                    table.add_row(
+                        d.id[:8] + "…",
+                        escape(d.title),
+                        escape((d.source or "")[:60]),
+                        d.created_at,
+                    )
                 console.print(table)
         elif sub in ("show", "approve", "reject"):
             if len(args) < 2:
@@ -269,7 +289,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                 console.print(f"[red]draft not found:[/red] {escape(args[1])}")
                 return True, False
             if sub == "show":
-                console.print(Panel(Markdown(d.body), title=d.title))
+                console.print(Panel(Markdown(d.body), title=escape(d.title)))
             elif sub == "reject":
                 try:
                     archived = runtime.ctx.drafts.archive_draft(d.id)
@@ -277,7 +297,8 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                     console.print(f"[red]draft not found:[/red] {escape(args[1])}")
                     return True, False
                 console.print(
-                    f"[green]rejected[/green] {d.id[:8]}… [dim](archived → {archived})[/dim]"
+                    f"[green]rejected[/green] {d.id[:8]}… "
+                    f"[dim](archived → {escape(str(archived))})[/dim]"
                 )
             elif sub == "approve":
                 from knowlet.core.digest_items import RawInfoStore
@@ -301,10 +322,10 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                     console.print(f"[red]cannot approve draft:[/red] {escape(str(exc))}")
                     return True, False
                 mark_dirty(runtime.vault.root, [result.note_id])
-                console.print(f"[green]approved[/green] → {result.path}")
+                console.print(f"[green]approved[/green] → {escape(str(result.path))}")
         else:
             console.print(
-                f"[yellow]unknown :drafts subcommand: {sub}  "
+                f"[yellow]unknown :drafts subcommand: {escape(sub)}  "
                 f"(use list | show <id> | approve <id> | reject <id>)[/yellow]"
             )
         return True, False
@@ -325,8 +346,8 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
                 for c in due:
                     table.add_row(
                         c.id[:8] + "…",
-                        c.front[:60] + ("…" if len(c.front) > 60 else ""),
-                        ", ".join(c.tags),
+                        escape(c.front[:60] + ("…" if len(c.front) > 60 else "")),
+                        escape(", ".join(c.tags)),
                         parse_due(c).strftime("%Y-%m-%d %H:%M"),
                     )
                 console.print(table)
@@ -340,7 +361,8 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
             )
         else:
             console.print(
-                f"[yellow]unknown :cards subcommand: {sub}  (use due | review | new)[/yellow]"
+                f"[yellow]unknown :cards subcommand: {escape(sub)}  "
+                "(use due | review | new)[/yellow]"
             )
         return True, False
     if name == "user":
@@ -352,13 +374,15 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
             if profile is None:
                 console.print("[dim]no profile yet — `:user edit` to create one.[/dim]")
             else:
-                console.print(Panel(Markdown(profile.body), title=str(runtime.vault.profile_path)))
+                console.print(
+                    Panel(Markdown(profile.body), title=escape(str(runtime.vault.profile_path)))
+                )
                 console.print(f"[dim]updated_at: {profile.updated_at}[/dim]")
         elif sub == "edit":
             try:
                 profile = edit_profile_in_editor(runtime.vault.profile_path)
             except Exception as exc:
-                err_console.print(f"[red]editor failed:[/red] {exc}")
+                err_console.print(f"[red]editor failed:[/red] {escape(str(exc))}")
                 return True, False
             runtime.user_profile = profile
             from knowlet.chat.prompts import build_chat_system_prompt
@@ -366,12 +390,14 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
             new_system = build_chat_system_prompt(profile.truncated_for_prompt())
             if runtime.session.history and runtime.session.history[0]["role"] == "system":
                 runtime.session.history[0]["content"] = new_system
-            console.print(f"[green]profile saved[/green] → {profile.path}")
+            console.print(f"[green]profile saved[/green] → {escape(str(profile.path))}")
         else:
-            console.print(f"[yellow]unknown :user subcommand: {sub}  (use show | edit)[/yellow]")
+            console.print(
+                f"[yellow]unknown :user subcommand: {escape(sub)}  (use show | edit)[/yellow]"
+            )
         return True, False
 
-    console.print(f"[yellow]unknown slash command: :{name}  (try :help)[/yellow]")
+    console.print(f"[yellow]unknown slash command: :{escape(name)}  (try :help)[/yellow]")
     return True, False
 
 
@@ -409,14 +435,16 @@ def _stream_turn_to_console(runtime: Any, user_text: str) -> None:
                 console.print()
                 started_assistant = False
             args_preview = json.dumps(ev.arguments, ensure_ascii=False)[:120]
-            console.print(f"[dim]· {ev.name}({args_preview})[/dim]")
+            console.print(f"[dim]· {escape(ev.name)}({escape(args_preview)})[/dim]")
         elif isinstance(ev, ToolResultEvent):
             if isinstance(ev.payload, dict) and "error" in ev.payload:
-                console.print(f"[dim]  → {ev.name} error: {ev.payload['error']}[/dim]")
+                console.print(
+                    f"[dim]  → {escape(ev.name)} error: {escape(str(ev.payload['error']))}[/dim]"
+                )
             else:
                 count = ev.payload.get("count") if isinstance(ev.payload, dict) else None
                 tail = f" ({count} hits)" if count is not None else ""
-                console.print(f"[dim]  → {ev.name}{tail}[/dim]")
+                console.print(f"[dim]  → {escape(ev.name)}{escape(tail)}[/dim]")
         elif isinstance(ev, TurnDoneEvent):
             if started_assistant:
                 console.print()
@@ -426,7 +454,7 @@ def _stream_turn_to_console(runtime: Any, user_text: str) -> None:
             if started_assistant:
                 console.print()
                 started_assistant = False
-            err_console.print(f"[red]error: {ev.message}[/red]")
+            err_console.print(f"[red]error: {escape(ev.message)}[/red]")
 
 
 def _print_help() -> None:
@@ -448,7 +476,7 @@ def _do_sediment(runtime: Any, quiet_skip: bool = False) -> None:
     try:
         draft = draft_from_conversation(runtime.llm, runtime.session.history)
     except Exception as exc:
-        err_console.print(f"[red]draft failed:[/red] {exc}")
+        err_console.print(f"[red]draft failed:[/red] {escape(str(exc))}")
         return
 
     while True:
@@ -466,10 +494,10 @@ def _do_sediment(runtime: Any, quiet_skip: bool = False) -> None:
             try:
                 draft = open_in_editor(draft)
             except Exception as exc:
-                err_console.print(f"[red]editor failed:[/red] {exc}")
+                err_console.print(f"[red]editor failed:[/red] {escape(str(exc))}")
                 return
             continue
         note = commit_draft(draft, runtime.vault, runtime.index, runtime.config)
         mark_dirty(runtime.vault.root, [note.id])
-        console.print(f"[green]saved[/green] → {note.path}")
+        console.print(f"[green]saved[/green] → {escape(str(note.path))}")
         return

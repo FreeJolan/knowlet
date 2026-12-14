@@ -98,3 +98,25 @@ def _newer_by_updated_at(mine: Note, theirs: Note) -> Note:
     if not mine.updated_at:
         return theirs
     return mine if mine.updated_at >= theirs.updated_at else theirs
+
+
+def merge_updated_at(*sides: Note) -> str:
+    """``updated_at`` for a resolved merge: now, and strictly later than
+    every side's ``updated_at``.
+
+    The merge is a new edit. An editor still holding a pre-merge
+    version saves with that version's ``updated_at`` as its base; the
+    stamp must differ from it so the save is refused (409) instead of
+    silently replacing the merge. Same-second (or clock-skewed) sides
+    are stepped past by one second."""
+    from datetime import UTC, datetime, timedelta
+
+    stamp = now_iso()
+    latest = max((s.updated_at for s in sides if s.updated_at), default="")
+    if stamp > latest:
+        return stamp
+    try:
+        bumped = datetime.fromisoformat(latest.replace("Z", "+00:00")) + timedelta(seconds=1)
+    except ValueError:
+        return stamp
+    return bumped.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

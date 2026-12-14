@@ -9,8 +9,8 @@
  *   onSubmit()` handler fires when the user only meant to confirm a
  *   pinyin candidate — committing a half-typed name and dropping focus
  *   onto another row that interprets the next keypress as a tree
- *   shortcut. We guard with `e.nativeEvent.isComposing` so Enter / Esc
- *   inside an active composition is treated as IME confirmation only.
+ *   shortcut. We guard with `isImeComposing` (lib/imeSafe.ts) so Enter /
+ *   Esc inside an active composition is treated as IME confirmation only.
  * - **Focus race vs. arborist remounts**: react-arborist clones row
  *   nodes on every store update. Each clone causes our enclosing
  *   <Row> to remount the input. A useEffect-scheduled focus loses to
@@ -27,6 +27,8 @@
  */
 
 import { useEffect, useLayoutEffect, useRef } from "react";
+
+import { isImeComposing } from "@/lib/imeSafe";
 
 export interface InlineEditInputProps {
   /** Initial value the input opens with. */
@@ -126,7 +128,7 @@ export function InlineEditInput({
         // IME composition: Enter / Escape are candidate-confirm /
         // candidate-dismiss for the input method, NOT submit / cancel
         // for our component. Don't act on them.
-        if (e.nativeEvent.isComposing) {
+        if (isImeComposing(e)) {
           // Even during composition we must stop the event from
           // bubbling — arborist's tree-container Enter handler does
           // `setTimeout(() => tree.edit(focusedNode))` which would put

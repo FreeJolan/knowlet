@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from knowlet.chat.intent import is_leading_command
+from knowlet.chat.intent import has_request_clause, is_leading_command, leading_command_tail
 from knowlet.core.digest_items import RawInfo
 from knowlet.core.drafts import Draft
 
@@ -76,24 +76,28 @@ User message:
 """
 
 
+_DRAFT_EDIT_MARKERS = (
+    "revise",
+    "rewrite",
+    "edit",
+    "polish",
+    "fix",
+    "diff",
+    "修改",
+    "修正",
+    "改写",
+    "润色",
+    "整理",
+    "更清晰",
+    "提案",
+)
+
+
 def wants_current_draft_edit_proposal(text: str) -> bool:
-    lowered = text.lower()
-    needles = (
-        "revise",
-        "rewrite",
-        "edit",
-        "polish",
-        "fix",
-        "diff",
-        "修改",
-        "修正",
-        "改写",
-        "润色",
-        "整理",
-        "更清晰",
-        "提案",
-    )
-    return any(needle in lowered for needle in needles)
+    """An edit request (not a question / negation; whole English words, so
+    "difference" / "prefix" / "credit" don't count). The caller must not
+    use it to replace a draft diff that is still pending review."""
+    return has_request_clause(text, _DRAFT_EDIT_MARKERS)
 
 
 # The routers below run write tools without asking the model, so they only
@@ -116,13 +120,56 @@ _ACCEPT_ALL_PHRASES = (
 
 _REJECT_ALL_PHRASES = (
     "reject all",
+    "reject",
+    "discard all",
     "discard",
+    "revert all",
     "revert",
+    "withdraw all",
     "withdraw",
     "拒绝所有",
+    "拒绝全部",
+    "全部拒绝",
     "全部撤回",
+    "撤回全部",
+    "撤回所有",
     "撤回",
-    "放弃修改",
+    "全部放弃",
+    "放弃全部",
+    "放弃所有",
+    "放弃",
+)
+
+# Reject-all clears the whole pending diff, so the verb may only be followed
+# by the diff as a whole: "撤回第二段的改动" / "discard the second paragraph"
+# are partial requests and go to the model.
+_WHOLE_DIFF_OBJECTS = frozenset(
+    {
+        "",
+        "changes",
+        "the changes",
+        "these changes",
+        "all changes",
+        "all the changes",
+        "edits",
+        "the edits",
+        "all edits",
+        "diff",
+        "the diff",
+        "this diff",
+        "the whole diff",
+        "修改",
+        "改动",
+        "全部修改",
+        "全部改动",
+        "所有修改",
+        "所有改动",
+        "这些修改",
+        "这些改动",
+        "这次修改",
+        "这次改动",
+        "这个 diff",
+    }
 )
 
 _COMMIT_PHRASES = (
@@ -161,7 +208,7 @@ def wants_accept_all_draft_diff(text: str) -> bool:
 
 
 def wants_reject_all_draft_diff(text: str) -> bool:
-    return is_leading_command(text, _REJECT_ALL_PHRASES)
+    return leading_command_tail(text, _REJECT_ALL_PHRASES) in _WHOLE_DIFF_OBJECTS
 
 
 def wants_commit_note_draft(text: str) -> bool:

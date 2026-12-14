@@ -13,6 +13,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { defaultFilter } from "cmdk";
 import { ChevronRight, FileText, Loader2, Star, Zap } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -43,6 +44,21 @@ interface FlatNote extends TreeNote {
 }
 
 export type PaletteMode = "files" | "commands";
+
+// cmdk tells items apart by `value`, so two notes with the same title in
+// the same folder collapsed into one for keyboard selection. Note items
+// append their id after this separator; the filter only matches the text
+// before it, so searching behaves as before.
+const NOTE_ID_SEP = "\u001f";
+
+function noteValue(text: string, id: string): string {
+  return `${text}${NOTE_ID_SEP}${id}`;
+}
+
+function paletteFilter(value: string, search: string, keywords?: string[]): number {
+  const sep = value.indexOf(NOTE_ID_SEP);
+  return defaultFilter(sep === -1 ? value : value.slice(0, sep), search, keywords);
+}
 
 // Top-level folders the palette should NOT walk into. Mirrors the file
 // tree's HIDDEN_TOP_LEVEL_FOLDERS — templates are managed via the
@@ -249,6 +265,7 @@ export function CommandPalette({
               : t("app.quickSwitch")
           }
           shouldFilter={true}
+          filter={paletteFilter}
         >
           {/* Mode banner — rendered in BOTH modes for layout stability.
               Files mode shows a non-interactive hint about the > prefix
@@ -408,7 +425,7 @@ export function CommandPalette({
                       <CommandItem
                         key={`starred:${n.id}`}
                         className="!py-1.5"
-                        value={`★ ${n.title} ${n.folderPath}`}
+                        value={noteValue(`★ ${n.title} ${n.folderPath}`, n.id)}
                         onSelect={() => onSelectNote(n.id)}
                         data-testid={`palette-starred-${n.id}`}
                       >
@@ -436,7 +453,7 @@ export function CommandPalette({
                     <CommandItem
                       key={n.id}
                       className="!py-1.5"
-                      value={`${n.title} ${n.folderPath}`}
+                      value={noteValue(`${n.title} ${n.folderPath}`, n.id)}
                       onSelect={() => onSelectNote(n.id)}
                     >
                       {starredIds.has(n.id) ? (

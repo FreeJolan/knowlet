@@ -42,6 +42,8 @@ import frontmatter
 import yaml
 from ulid import ULID
 
+from knowlet.config import VAULT_MARKER_DIR
+
 # Phase 2 E Slice 4.C — Note frontmatter v2 status (ADR-0023 §7).
 # `active`        — default; the note is live and current.
 # `stub`          — auto-detectable as undercooked (e.g. body < 100
@@ -265,7 +267,10 @@ class Note:
         # cluttering frontmatter on root-level notes.
         if self.folder is not None:
             meta["folder"] = self.folder
-        post = frontmatter.Post(self.body, **meta)
+        # Not ``Post(body, **meta)``: keyword arguments must be strings,
+        # and YAML keys need not be.
+        post = frontmatter.Post(self.body)
+        post.metadata.update(meta)
         return str(frontmatter.dumps(post))
 
     @classmethod
@@ -283,14 +288,26 @@ class Note:
         (where ``remote_text`` arrives as bytes, no path) — see
         Slice S5.5.
         """
+        # Windows editors save UTF-8 with a BOM; left in place it hides
+        # the opening ``---`` and the whole note reads as frontmatter-less.
+        # Dropped here, it is never written back either.
+        raw_text = raw_text.removeprefix(_BOM)
         fm_status, meta, body, corruption = _classify_frontmatter(raw_text)
 
         if fm_status != "valid":
             # Auto-fill / corrupted path. Synthesize the canonical
             # fields from whatever signals we have: filename (ULID
             # if it looks like one), first heading, file mtime/ctime.
+            if path is None:
+                synthesized_id = new_id()
+            elif fm_status == "corrupted":
+                # Never persisted (no auto-repair), so it must come out
+                # the same on every read or each reindex re-adds the note.
+                synthesized_id = _stable_id_from_path(path)
+            else:
+                synthesized_id = _id_from_filename(path)
             return cls(
-                id=_id_from_filename(path) if path else new_id(),
+                id=synthesized_id,
                 title=_first_heading(body) or (path.stem if path else "Untitled"),
                 body=body,
                 tags=[],
@@ -367,15 +384,20 @@ class Note:
             note_id = _id_from_filename(path) if path else new_id()
             id_assigned = True
         extra_meta = {k: v for k, v in meta.items() if k not in _CANONICAL_FRONTMATTER_KEYS}
+        # Missing timestamps fall back to the file's, like the auto-fill
+        # path: "now" would differ on every read, and the editor's save
+        # compares updated_at against the copy it loaded (409 forever).
+        created_at = meta.get("created_at") or (_iso_from_path_ctime(path) if path else now_iso())
+        updated_at = meta.get("updated_at") or (_iso_from_path_mtime(path) if path else now_iso())
         return cls(
             id=note_id,
             title=str(meta.get("title") or fallback_title),
             body=body,
             tags=coerce_str_list(meta.get("tags")),
             aliases=coerce_str_list(meta.get("aliases")),
-            created_at=str(meta.get("created_at") or now_iso()),
-            updated_at=str(meta.get("updated_at") or now_iso()),
-            source=meta.get("source"),
+            created_at=str(created_at),
+            updated_at=str(updated_at),
+            source=_coerce_source(meta.get("source")),
             path=path,
             schema_version=schema_version,
             status=status,
@@ -394,6 +416,42 @@ _ULID_PATTERN = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 _YAML_KEY_PATTERN = re.compile(r"^[A-Za-z_][\w\-]*:\s*\S")
 _FIRST_HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 _FmStatus = Literal["valid", "auto_filled", "corrupted"]
+_BOM = "\ufeff"
+
+_YAML_STR_TAG = "tag:yaml.org,2002:str"
+# libyaml's loader parses ~8x faster than the pure-Python one; every link
+# scan and reindex parses the frontmatter of every note.
+try:
+    from yaml import CSafeLoader as _SafeLoader
+except ImportError:  # PyYAML built without libyaml
+    from yaml import SafeLoader as _SafeLoader  # type: ignore[assignment]
+# Tags YAML 1.1 resolves plain scalars to besides str.
+_YAML_IMPLICIT_TAGS = frozenset(
+    f"tag:yaml.org,2002:{name}" for name in ("bool", "int", "float", "null", "timestamp")
+)
+
+
+def _load_frontmatter_yaml(text: str) -> Any:
+    """``yaml.safe_load``, except top-level keys stay the text the user wrote.
+
+    YAML 1.1 reads plain keys such as ``2024-05-01``, ``1``, ``yes`` or
+    ``on`` as date / int / bool. Kept that way they can't be serialized
+    back (the dumper sorts keys, so mixed key types raise) and would not
+    round-trip anyway (``yes`` would come back as ``true``). As strings
+    they are re-emitted quoted, which every YAML reader (Obsidian's
+    included) still sees as the same property name."""
+    loader = _SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        if isinstance(node, yaml.MappingNode):
+            for key_node, _value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode) and key_node.tag in _YAML_IMPLICIT_TAGS:
+                    key_node.tag = _YAML_STR_TAG
+        return loader.construct_document(node)  # type: ignore[no-untyped-call]
+    finally:
+        loader.dispose()
 
 
 def _classify_frontmatter(
@@ -450,7 +508,7 @@ def _classify_frontmatter(
             )
         yaml_text = "\n".join(lines[leading_blank + 1 : close_idx])
         try:
-            parsed = yaml.safe_load(yaml_text)
+            parsed = _load_frontmatter_yaml(yaml_text)
         except yaml.YAMLError as exc:
             body = "\n".join(lines[close_idx + 1 :]).lstrip("\n")
             return (
@@ -496,6 +554,80 @@ def _classify_frontmatter(
     return ("auto_filled", {}, raw_text, None)
 
 
+def frontmatter_with_assigned_id(raw_text: str, note: Note) -> str | None:
+    """``raw_text`` with ``note.id`` added as a new key at the end of its
+    frontmatter block, plus ``created_at`` / ``updated_at`` when the file
+    has neither key. Everything else — comments, key order, quoting, the
+    body — stays as written.
+
+    The timestamps are pinned because ``note`` derived them from the
+    file's own times, which the rewrite is about to move.
+
+    Returns None when a splice isn't safe (no valid block, or a key that
+    exists but is empty, e.g. ``id:``); callers then rewrite the whole
+    frontmatter instead."""
+    text = raw_text.removeprefix(_BOM)
+    status, meta, body, _ = _classify_frontmatter(text)
+    if status != "valid" or "id" in meta:
+        return None
+    fields: dict[str, str] = {"id": note.id}
+    for key, value in (("created_at", note.created_at), ("updated_at", note.updated_at)):
+        if key in meta:
+            if not meta[key]:
+                return None
+        else:
+            fields[key] = value
+    lines, open_idx, close_idx = _frontmatter_bounds(text)
+    eol = "\r" if lines[open_idx].endswith("\r") else ""
+    added = [line + eol for line in _yaml_lines(fields)]
+    patched = "\n".join(lines[:close_idx] + added + lines[close_idx:])
+    return patched if _splice_is_exact(patched, meta, fields, body) else None
+
+
+_TOP_LEVEL_ID_LINE = re.compile(r"^id\s*:")
+
+
+def frontmatter_with_replaced_id(raw_text: str, note_id: str) -> str | None:
+    """``raw_text`` with its top-level ``id:`` line replaced by
+    ``note_id``; every other line stays as written. Returns None when
+    that line can't be found unambiguously or the result doesn't parse
+    back as expected; callers then rewrite the whole frontmatter."""
+    text = raw_text.removeprefix(_BOM)
+    status, meta, body, _ = _classify_frontmatter(text)
+    if status != "valid" or "id" not in meta:
+        return None
+    lines, open_idx, close_idx = _frontmatter_bounds(text)
+    hits = [i for i in range(open_idx + 1, close_idx) if _TOP_LEVEL_ID_LINE.match(lines[i])]
+    if len(hits) != 1:
+        return None
+    eol = "\r" if lines[hits[0]].endswith("\r") else ""
+    lines[hits[0]] = _yaml_lines({"id": note_id})[0] + eol
+    patched = "\n".join(lines)
+    return patched if _splice_is_exact(patched, meta, {"id": note_id}, body) else None
+
+
+def _frontmatter_bounds(text: str) -> tuple[list[str], int, int]:
+    """Lines of ``text`` (already classified "valid") and the indexes of
+    its opening and closing ``---``."""
+    lines = text.split("\n")
+    open_idx = next(i for i, line in enumerate(lines) if line.strip())
+    close_idx = next(j for j in range(open_idx + 1, len(lines)) if lines[j].strip() == "---")
+    return lines, open_idx, close_idx
+
+
+def _yaml_lines(fields: dict[str, str]) -> list[str]:
+    dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    return dumped.splitlines()
+
+
+def _splice_is_exact(patched: str, meta: dict[str, Any], fields: dict[str, str], body: str) -> bool:
+    """Trust a line-level edit only if it parses to exactly the old
+    mapping updated with ``fields`` (a trailing block scalar, a flow-style
+    mapping or a multi-line value could otherwise swallow or break it)."""
+    status, new_meta, new_body, _ = _classify_frontmatter(patched)
+    return status == "valid" and new_meta == {**meta, **fields} and new_body == body
+
+
 def coerce_str_list(raw: Any) -> list[str]:
     """Normalize a frontmatter list field (``tags`` / ``aliases``) to
     ``list[str]``. YAML allows a scalar (``tags: physics``); ``list()``
@@ -507,6 +639,23 @@ def coerce_str_list(raw: Any) -> list[str]:
     return [str(raw)]
 
 
+def _coerce_source(raw: Any) -> str | None:
+    """``source`` is free text. An unquoted Obsidian link
+    (``source: [[Some Paper]]``) parses as a nested list; turn it back
+    into the text that was typed instead of leaking a list."""
+    if raw is None or raw == "":
+        return None
+    return _source_text(raw)
+
+
+def _source_text(raw: Any) -> str:
+    if isinstance(raw, list):
+        if len(raw) == 1 and isinstance(raw[0], list) and len(raw[0]) == 1:
+            return f"[[{_source_text(raw[0][0])}]]"
+        return ", ".join(_source_text(item) for item in raw)
+    return str(raw)
+
+
 def _id_from_filename(path: Path) -> str:
     """If the filename is already a ULID, reuse it; otherwise mint a
     fresh one. Lets ``foo-bar.md`` become a brand-new note while
@@ -516,6 +665,23 @@ def _id_from_filename(path: Path) -> str:
     if _ULID_PATTERN.match(stem):
         return stem
     return new_id()
+
+
+def _stable_id_from_path(path: Path) -> str:
+    """Like ``_id_from_filename``, but a non-ULID filename maps to an id
+    derived from the file's path relative to its vault (the nearest
+    ancestor holding ``.knowlet/``; the absolute path outside a vault).
+    ULID-shaped, so it passes every id check a real ULID does."""
+    if _ULID_PATTERN.match(path.stem):
+        return path.stem
+    resolved = path.resolve()
+    key = resolved.as_posix()
+    for parent in resolved.parents:
+        if (parent / VAULT_MARKER_DIR).is_dir():
+            key = resolved.relative_to(parent).as_posix()
+            break
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    return str(ULID.from_bytes(digest[:16]))
 
 
 def _first_heading(body: str) -> str | None:

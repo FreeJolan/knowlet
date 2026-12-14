@@ -55,6 +55,7 @@ from knowlet.core.sync.push import (
     AttachmentFileMissingError,
     ConflictReport,
     NoteFileMissingError,
+    PushResult,
     SyncedFileMissingError,
     push_attachment,
     push_note,
@@ -69,6 +70,15 @@ from knowlet.core.sync.tracked_files import (
 from knowlet.core.vault import Vault
 
 logger = logging.getLogger(__name__)
+
+
+def _is_drive_file_gone(exc: BaseException) -> bool:
+    """True for a Drive HTTP 404 / 410 (googleapiclient ``HttpError``)."""
+    status: Any = getattr(getattr(exc, "resp", None), "status", None)
+    try:
+        return int(status) in (404, 410)
+    except (TypeError, ValueError):
+        return False
 
 
 class RuntimeNotReadyError(RuntimeError):
@@ -86,6 +96,10 @@ AttachmentLookup = Callable[[str], Path | None]
 SyncedFileLookup = Callable[[str, str], Path | None]
 ConflictCallback = Callable[[str, ConflictReport], None]
 SyncedCallback = Callable[[str], None]
+# Fired with ``(entity_type, entity_id, path)`` after a push settled a
+# divergence in favor of Drive and replaced the local file, so the host
+# can refresh anything it cached from that file (settings, profile).
+FilePulledCallback = Callable[[str, str, Path], None]
 # Returns ``(entity_type, entity_id)`` pairs for items that exist on
 # disk but have no ``sync_state`` row yet — the "I created stuff
 # before connecting Drive" backlog. Includes both notes and
@@ -103,6 +117,7 @@ class PushDrainer:
         synced_file_lookup: SyncedFileLookup | None = None,
         on_conflict: ConflictCallback | None = None,
         on_synced: SyncedCallback | None = None,
+        on_file_pulled: FilePulledCallback | None = None,
         untracked_sweep: UntrackedSweep | None = None,
         poll_interval: float = 5.0,
     ) -> None:
@@ -114,6 +129,7 @@ class PushDrainer:
         )
         self.on_conflict: ConflictCallback = on_conflict or (lambda _id, _rep: None)
         self.on_synced: SyncedCallback = on_synced or (lambda _id: None)
+        self.on_file_pulled: FilePulledCallback = on_file_pulled or (lambda _t, _i, _p: None)
         self.untracked_sweep: UntrackedSweep = untracked_sweep or (lambda: [])
         self.poll_interval = poll_interval
         self._thread: threading.Thread | None = None
@@ -364,7 +380,7 @@ class PushDrainer:
             self._clear_failure(row.entity_id)
             return
         try:
-            push_attachment(
+            result = push_attachment(
                 service=service,
                 state=store,
                 filename=row.entity_id,
@@ -386,8 +402,23 @@ class PushDrainer:
             )
             self._record_failure(row.entity_id, exc)
             return
-        self.on_synced(row.entity_id)
-        self._clear_failure(row.entity_id)
+        self._after_file_push(row.entity_type, row.entity_id, path, result)
+
+    def _after_file_push(
+        self, entity_type: str, entity_id: str, path: Path, result: PushResult
+    ) -> None:
+        if result.pulled_remote:
+            try:
+                self.on_file_pulled(entity_type, entity_id, path)
+            except Exception:
+                logger.warning(
+                    "drainer: on_file_pulled raised for %s/%s",
+                    entity_type,
+                    entity_id,
+                    exc_info=True,
+                )
+        self.on_synced(entity_id)
+        self._clear_failure(entity_id)
 
     def _push_synced_file_row(self, store: SyncStateStore, service: Any, row: Any) -> None:
         """Push a non-note vault data file such as profile, cards, or digest items."""
@@ -407,7 +438,7 @@ class PushDrainer:
             self._clear_failure(row.entity_id)
             return
         try:
-            push_vault_file(
+            result = push_vault_file(
                 service=service,
                 state=store,
                 entity_type=row.entity_type,
@@ -432,8 +463,7 @@ class PushDrainer:
             )
             self._record_failure(row.entity_id, exc)
             return
-        self.on_synced(row.entity_id)
-        self._clear_failure(row.entity_id)
+        self._after_file_push(row.entity_type, row.entity_id, path, result)
 
     def _sweep_for_attachment_orphans(self, store: SyncStateStore) -> None:
         """For every attachment row whose Drive copy exists
@@ -538,14 +568,22 @@ class PushDrainer:
                         body={"trashed": True},
                     ).execute()
             except Exception as exc:
-                logger.warning(
-                    "drainer: Drive %s-delete failed for %s: %r — will retry",
-                    row.delete_intent,
+                if not _is_drive_file_gone(exc):
+                    logger.warning(
+                        "drainer: Drive %s-delete failed for %s: %r — will retry",
+                        row.delete_intent,
+                        row.entity_id,
+                        exc,
+                    )
+                    self._record_failure(row.entity_id, exc)
+                    continue
+                # The file is already gone on Drive (another device or a
+                # previous attempt whose response was lost removed it):
+                # the delete is done. Retrying would 404 forever.
+                logger.info(
+                    "drainer: Drive file for %s already gone; dropping delete intent",
                     row.entity_id,
-                    exc,
                 )
-                self._record_failure(row.entity_id, exc)
-                continue
             store.remove_file_state(row.entity_type, row.entity_id)
             self.on_synced(row.entity_id)
             self._clear_failure(row.entity_id)

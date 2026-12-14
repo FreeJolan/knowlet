@@ -52,17 +52,24 @@ from knowlet.cli._common import (
 from knowlet.cli._doctor import print_doctor, run_doctor_checks
 from knowlet.cli.chat_repl import run_chat
 from knowlet.config import (
+    ConfigLoadError,
     KnowletConfig,
     VaultNotFoundError,
     config_path,
     find_vault,
+    load_config,
     save_config,
 )
 from knowlet.core.digest_items import AmbiguousIdError
 from knowlet.core.drafts import AmbiguousDraftIdError
 from knowlet.core.embedding import make_backend
-from knowlet.core.i18n import t
-from knowlet.core.index import IndexDimensionMismatchError, delete_index_db, reindex_vault
+from knowlet.core.i18n import set_language, t
+from knowlet.core.index import (
+    Index,
+    IndexDimensionMismatchError,
+    delete_index_db,
+    reindex_vault,
+)
 from knowlet.core.mining.task_store import AmbiguousTaskIdError
 from knowlet.core.vault import Vault
 
@@ -133,6 +140,9 @@ def _root(
     if version:
         console.print(f"knowlet {__version__}")
         raise typer.Exit()
+    # Every process the desktop app launches (the `web` sidecar, `sync
+    # connect` waiting on OAuth, …) must end once the app is gone.
+    _start_desktop_parent_watchdog_from_env()
     if ctx.invoked_subcommand is None:
         # Bare `knowlet` → drop into chat. Subcommands stay available via
         # `knowlet --help` / `knowlet <name>` for scripting and one-off ops.
@@ -177,14 +187,13 @@ def web(
     from knowlet._logging import configure_logging
 
     configure_logging(vault.root)
-    _start_desktop_parent_watchdog_from_env()
 
     fastapi_app = create_app(vault, cfg)
 
     console.print(
         Panel.fit(
-            f"knowlet web · http://{host}:{port}\n"
-            f"vault={vault.root.name}  model={cfg.llm.model}\n"
+            f"knowlet web · http://{escape(host)}:{port}\n"
+            f"vault={escape(vault.root.name)}  model={escape(cfg.llm.model)}\n"
             f"Ctrl-C to stop.",
             title=f"knowlet {__version__}",
         )
@@ -239,11 +248,12 @@ def _start_desktop_parent_watchdog_from_env(
             time.sleep(interval_seconds)
             if not _process_exists(parent_pid):
                 log.warning(
-                    "desktop parent process %s is gone; stopping knowlet web",
+                    "desktop parent process %s is gone; stopping knowlet",
                     parent_pid,
                 )
-                # SIGTERM goes through uvicorn's handler, so the lifespan
-                # shutdown (drainer.stop / scheduler / runtime.close) runs.
+                # In `web`, SIGTERM goes through uvicorn's handler, so the
+                # lifespan shutdown (drainer.stop / scheduler / runtime.close)
+                # runs; other commands have no handler and end right away.
                 # The hard exit is only the backstop for a hung shutdown;
                 # a clean one ends the process before the sleep returns.
                 signal.raise_signal(signal.SIGTERM)
@@ -301,12 +311,12 @@ def reindex(
     cfg = load_config_or_default(vault)
     if rebuild and vault.db_path.exists():
         delete_index_db(vault.db_path)
-        console.print(f"[dim]dropped {vault.db_path}[/dim]")
+        console.print(f"[dim]dropped {escape(str(vault.db_path))}[/dim]")
     backend = make_backend(cfg.embedding.backend, cfg.embedding.model, cfg.embedding.dim)
     if backend.dim != cfg.embedding.dim:
         cfg.embedding.dim = backend.dim
         save_config(vault.root, cfg)
-    changed, deleted, unchanged = reindex_vault(
+    result = reindex_vault(
         vault.root,
         vault.db_path,
         backend,
@@ -315,7 +325,23 @@ def reindex(
         note_paths=list(vault.iter_note_paths()),
         vault=vault,
     )
-    console.print(f"reindex done: {changed} updated, {deleted} removed, {unchanged} unchanged")
+    console.print(
+        f"reindex done: {result.changed} updated, {result.deleted} removed, "
+        f"{result.unchanged} unchanged"
+    )
+    for path, old_id, new_id in result.reassigned:
+        console.print(
+            f"[yellow]{escape(str(path))} duplicated note {old_id}; gave it its own id {new_id}"
+            "[/yellow]",
+            soft_wrap=True,
+        )
+    if result.skipped:
+        # Exit non-zero: these notes are not (re)indexed and scripts
+        # running `knowlet reindex` must notice.
+        err_console.print(f"[red]{len(result.skipped)} note(s) could not be read:[/red]")
+        for path, reason in result.skipped:
+            err_console.print(f"  {escape(str(path))}: {escape(reason)}", soft_wrap=True)
+        raise typer.Exit(code=1)
 
 
 # ------------------------------------------------------------------ doctor
@@ -344,7 +370,13 @@ def doctor(
         print_doctor([("fail", "vault", str(exc))])
         raise typer.Exit(code=1) from exc
     vault = Vault(vault_root)
-    cfg = load_config_or_default(vault)
+    try:
+        cfg = load_config(vault.root)
+    except ConfigLoadError as exc:
+        # Every other check needs the config; report this one as the failure.
+        print_doctor([("ok", "vault", str(vault.root)), ("fail", "config file", str(exc))])
+        raise typer.Exit(code=1) from exc
+    set_language(cfg.general.language)
     results = run_doctor_checks(vault, cfg, skip_llm=skip_llm, skip_embedding=skip_embedding)
     print_doctor(results)
     if any(r[0] == "fail" for r in results):
@@ -369,6 +401,33 @@ def chat(
 
 
 # ------------------------------------------------------------------ discuss
+
+
+def _resolve_note_arg(index: Index, note: str) -> dict[str, Any]:
+    """Resolve the ``note`` argument of ``discuss`` / ``check-note``: an
+    exact id, a unique id prefix (``ls`` prints 8-char prefixes), else the
+    most recently updated note whose title contains it (case-insensitive)."""
+    meta = index.get_note_meta(note)
+    if meta is not None:
+        return meta
+    rows = index.list_notes(limit=None, order="updated_at")
+    needle = note.strip()
+    id_hits = [r for r in rows if needle and r["id"].startswith(needle)]
+    if len(id_hits) > 1:
+        err_console.print(
+            f"[red]ambiguous prefix {escape(repr(needle))} matches {len(id_hits)} notes; "
+            "pass a longer id:[/red]"
+        )
+        for row in sorted(id_hits, key=lambda r: r["id"]):
+            err_console.print(f"  · {row['id']}  {escape(row.get('title') or '')}")
+        raise typer.Exit(code=2)
+    if id_hits:
+        return index.get_note_meta(id_hits[0]["id"]) or id_hits[0]
+    hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
+    if not hits:
+        err_console.print(f"[red]no note matching {escape(repr(note))}[/red]")
+        raise typer.Exit(code=1)
+    return hits[0]
 
 
 @app.command("discuss")
@@ -403,17 +462,10 @@ def discuss(
     vault, cfg = _ensure_ready_or_wizard()
     runtime, _ = bootstrap_chat(vault, cfg)
     try:
-        meta = runtime.index.get_note_meta(note)
-        if meta is None:
-            rows = runtime.index.list_notes(limit=10_000, order="updated_at")
-            hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
-            if not hits:
-                err_console.print(f"[red]no note matching {note!r}[/red]")
-                raise typer.Exit(code=1)
-            meta = hits[0]
+        meta = _resolve_note_arg(runtime.index, note)
         path = runtime.vault.resolve_note_path_from_index(meta["path"])
         note_obj = runtime.vault.read_note(path)
-        console.print(f"[dim]discussing: {note_obj.title}[/dim]")
+        console.print(f"[dim]discussing: {escape(note_obj.title)}[/dim]")
 
         history: list[dict[str, str]] = []
 
@@ -436,20 +488,21 @@ def discuss(
                     print(ev.text, end="", flush=True)
                 elif isinstance(ev, ToolCallEvent):
                     args_preview = json.dumps(ev.arguments, ensure_ascii=False)[:120]
-                    console.print(f"[dim]· {ev.name}({args_preview})[/dim]")
+                    console.print(f"[dim]· {escape(ev.name)}({escape(args_preview)})[/dim]")
                 elif isinstance(ev, ToolResultEvent):
                     if isinstance(ev.payload, dict) and "error" in ev.payload:
-                        console.print(f"[dim]  → {ev.name} error: {ev.payload['error']}[/dim]")
+                        error = escape(str(ev.payload["error"]))
+                        console.print(f"[dim]  → {escape(ev.name)} error: {error}[/dim]")
                     else:
                         count = ev.payload.get("count") if isinstance(ev.payload, dict) else None
                         tail = f" ({count} hits)" if count is not None else ""
-                        console.print(f"[dim]  → {ev.name}{tail}[/dim]")
+                        console.print(f"[dim]  → {escape(ev.name)}{escape(tail)}[/dim]")
                 elif isinstance(ev, TurnDoneEvent):
                     if ev.final_text and not parts:
                         parts.append(ev.final_text)
                         print(ev.final_text, end="", flush=True)
                 elif isinstance(ev, ErrorEvent):
-                    err_console.print(f"\n[red]error: {ev.message}[/red]")
+                    err_console.print(f"\n[red]error: {escape(ev.message)}[/red]")
             print()  # newline after the turn
             history.append({"role": "user", "content": text})
             history.append({"role": "assistant", "content": "".join(parts)})
@@ -503,14 +556,7 @@ def check_note_cmd(
     vault, cfg = _ensure_ready_or_wizard()
     runtime, _ = bootstrap_chat(vault, cfg)
     try:
-        meta = runtime.index.get_note_meta(note)
-        if meta is None:
-            rows = runtime.index.list_notes(limit=10_000, order="updated_at")
-            hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
-            if not hits:
-                err_console.print(f"[red]no note matching {note!r}[/red]")
-                raise typer.Exit(code=1)
-            meta = hits[0]
+        meta = _resolve_note_arg(runtime.index, note)
         path = runtime.vault.resolve_note_path_from_index(meta["path"])
         note_obj = runtime.vault.read_note(path)
 
@@ -519,17 +565,17 @@ def check_note_cmd(
             try:
                 standard = standard_file.read_text(encoding="utf-8")
             except OSError as exc:
-                err_console.print(f"[red]cannot read standard file: {exc}[/red]")
+                err_console.print(f"[red]cannot read standard file: {escape(str(exc))}[/red]")
                 raise typer.Exit(code=1) from exc
 
-        console.print(f"[dim]checking: {note_obj.title}[/dim]")
+        console.print(f"[dim]checking: {escape(note_obj.title)}[/dim]")
         report = check_note(
             llm=runtime.session.llm,
             note=note_obj,
             standard_answer=standard,
             instruction=instruction,
         )
-        console.print(f"[bold]{report.summary}[/bold]")
+        console.print(f"[bold]{escape(report.summary)}[/bold]")
         if not report.findings:
             console.print("[green]no concrete issues found[/green]")
             return
@@ -539,13 +585,13 @@ def check_note_cmd(
             )
             console.print(
                 Panel.fit(
-                    f"[bold]{finding.finding}[/bold]\n\n"
-                    f"[dim]{location} · {finding.severity} · "
+                    f"[bold]{escape(finding.finding)}[/bold]\n\n"
+                    f"[dim]{location} · {escape(finding.severity)} · "
                     f"confidence {finding.confidence:.2f}[/dim]\n"
-                    f"[italic]{finding.quote}[/italic]\n\n"
-                    f"{finding.why}\n\n"
-                    f"[cyan]suggestion[/cyan]: {finding.suggestion}\n"
-                    f"[cyan]diff instruction[/cyan]: {finding.fix_instruction}",
+                    f"[italic]{escape(finding.quote)}[/italic]\n\n"
+                    f"{escape(finding.why)}\n\n"
+                    f"[cyan]suggestion[/cyan]: {escape(finding.suggestion)}\n"
+                    f"[cyan]diff instruction[/cyan]: {escape(finding.fix_instruction)}",
                     title=f"finding {idx}",
                 )
             )

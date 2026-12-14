@@ -1,18 +1,23 @@
 pub mod backend;
+pub mod backend_port;
 pub mod recent_vaults;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use backend::{
     create_vault_dir, delete_vault_local_files, initialize_vault_layout, preview_new_vault,
-    repo_root_from_manifest, resolve_backend_program, resolve_frontend_dist, validate_vault_dir,
-    BackendProcess, NewVaultPreview, BACKEND_BIN_ENV, VAULT_ENV,
+    repo_root_from_manifest, resolve_backend_program, resolve_frontend_dist, run_backend_command,
+    validate_vault_dir, BackendProcess, CliLifetime, NewVaultPreview, BACKEND_BIN_ENV, VAULT_ENV,
 };
+use backend_port::{load_preferred_port, save_preferred_port, should_persist_port};
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 use tauri_plugin_window_state::{StateFlags, WindowExt};
@@ -25,18 +30,26 @@ const MENU_NEW_VAULT: &str = "new-vault";
 const MENU_OPEN_VAULT: &str = "open-vault";
 const MENU_OPEN_RECENT_VAULT: &str = "open-recent-vault";
 const MENU_OPEN_RECENT_VAULT_EMPTY: &str = "open-recent-vault-empty";
-const MENU_OPEN_RECENT_VAULT_PREFIX: &str = "open-recent-vault-";
+/// Followed by the vault's absolute path, so a click opens exactly the entry
+/// it was built for even if the recent list changed since.
+const MENU_OPEN_RECENT_VAULT_PREFIX: &str = "open-recent-vault:";
+const MENU_DIGEST: &str = "digest";
 const MENU_OPEN_DIGEST: &str = "open-digest";
 const MENU_PULL_DIGEST: &str = "pull-digest";
 const MENU_DIGEST_STATUS: &str = "digest-status";
+const DIGEST_STATUS_IDLE: &str = "idle";
 const EVENT_OPEN_DIGEST: &str = "knowlet-open-digest";
 const EVENT_PULL_DIGEST: &str = "knowlet-pull-digest";
 const EVENT_VAULT_SWITCH_START: &str = "knowlet-vault-switch-start";
 const EVENT_VAULT_SWITCH_END: &str = "knowlet-vault-switch-end";
 const DESKTOP_DATA_SCOPE_ENV: &str = "KNOWLET_DESKTOP_DATA_SCOPE";
 const RECENT_VAULTS_FILENAME: &str = "recent-vaults.json";
+const BACKEND_PORT_FILENAME: &str = "backend-port.json";
 const WINDOW_STATE_FILENAME: &str = ".window-state.json";
 const DRIVE_ACCOUNT_VAULT_DIR: &str = "drive-account-vault";
+/// A new window stays hidden until its first page load finishes; a load that
+/// fails or hangs must still not leave the app without a visible window.
+const WINDOW_REVEAL_FALLBACK: Duration = Duration::from_secs(3);
 
 struct DesktopState {
     backend: Mutex<Option<BackendProcess>>,
@@ -44,6 +57,9 @@ struct DesktopState {
     // two backends never start for the same vault. Lock order: this before
     // `backend`, and never held by main-thread code.
     vault_switch: Mutex<()>,
+    // Last status the main window reported; the page only reports changes,
+    // so a rebuilt menu must not fall back to "Idle".
+    digest_status: Mutex<String>,
 }
 
 enum StartupWindow<B> {
@@ -122,7 +138,16 @@ fn desktop_status(state: tauri::State<'_, DesktopState>) -> Result<DesktopStatus
 }
 
 #[tauri::command]
-fn desktop_set_digest_status(app: tauri::AppHandle, status: String) -> Result<(), String> {
+fn desktop_set_digest_status(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+    status: String,
+) -> Result<(), String> {
+    state
+        .digest_status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone_from(&status);
     update_digest_menu_status(&app, &status)
 }
 
@@ -258,8 +283,12 @@ async fn desktop_drive_connect(app: tauri::AppHandle) -> Result<DriveAccountStat
     run_blocking(move || {
         let account_vault = ensure_drive_account_vault(&app)?;
         // Waits for the user to finish OAuth in the browser (bounded by the
-        // backend's own consent timeout).
-        run_backend_cli(&account_vault, &["sync".to_string(), "connect".to_string()])?;
+        // backend's own consent timeout). Pointless once the app has quit.
+        run_backend_cli(
+            &account_vault,
+            &["sync".to_string(), "connect".to_string()],
+            CliLifetime::StopWithDesktop,
+        )?;
         drive_account_status(&app)
     })
     .await
@@ -276,6 +305,7 @@ async fn desktop_remote_vaults(app: tauri::AppHandle) -> Result<Vec<RemoteVaultS
                 "vaults".to_string(),
                 "--json".to_string(),
             ],
+            CliLifetime::StopWithDesktop,
         )?;
         serde_json::from_str(out.trim())
             .map_err(|err| format!("failed to parse remote vault list: {err}"))
@@ -314,6 +344,8 @@ async fn desktop_restore_remote_vault(
                 preview.target.clone(),
                 "--json".to_string(),
             ],
+            // Stopping mid-download would leave a half-filled vault folder.
+            CliLifetime::RunToCompletion,
         )?;
         switch_to_vault(&app, PathBuf::from(preview.target))
     })
@@ -353,6 +385,11 @@ pub fn run() {
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(desktop_window_state_flags())
                 .with_filename(desktop_window_state_filename())
+                // Both windows restore their state themselves, once, while
+                // still hidden (build_desktop_window). A second restore here
+                // queued a second macOS zoom, and zooms toggle.
+                .skip_initial_state(WINDOW_MAIN)
+                .skip_initial_state(WINDOW_VAULT_LAUNCHER)
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -373,11 +410,11 @@ pub fn run() {
                     "Knowlet could not open that vault",
                     open_vault_from_menu,
                 );
-            } else if let Some(index) = parse_open_recent_vault_menu_id(event.id().as_ref()) {
+            } else if let Some(vault) = parse_open_recent_vault_menu_id(event.id().as_ref()) {
                 spawn_menu_task(
                     app,
                     "Knowlet could not open that recent vault",
-                    move |app| open_recent_vault_from_menu(app, index),
+                    move |app| open_recent_vault_from_menu(app, &vault),
                 );
             } else if event.id() == MENU_OPEN_DIGEST {
                 emit_to_main_window(app, EVENT_OPEN_DIGEST);
@@ -392,6 +429,7 @@ pub fn run() {
         .manage(DesktopState {
             backend: Mutex::new(None),
             vault_switch: Mutex::new(()),
+            digest_status: Mutex::new(DIGEST_STATUS_IDLE.to_string()),
         })
         .invoke_handler(tauri::generate_handler![
             desktop_status,
@@ -414,6 +452,8 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|err| format!("failed to resolve desktop config directory: {err}"))?
                 .join(recent_vaults_filename());
+            let backend_port_path = backend_port_path(app.handle())?;
+            let preferred_port = load_preferred_port(&backend_port_path);
 
             let startup_vault =
                 resolve_startup_vault(std::env::var_os(VAULT_ENV), &recent_vaults_path).map_err(
@@ -427,10 +467,11 @@ pub fn run() {
                     .map_err(|err| format!("failed to resolve current executable: {err}"))?;
                 let dev_frontend_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
                 let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
-                BackendProcess::start(vault, frontend_dist)
+                BackendProcess::start(vault, frontend_dist, preferred_port)
             });
             match startup_window {
                 StartupWindow::Main(backend) => {
+                    remember_backend_port(&backend_port_path, preferred_port, backend.port, None);
                     let url = backend.url.clone();
                     *app.state::<DesktopState>()
                         .backend
@@ -644,15 +685,16 @@ fn should_show_main_window_on_reopen(has_visible_windows: bool) -> bool {
 fn build_initial_desktop_menu<R: tauri::Runtime>(
     handle: &tauri::AppHandle<R>,
 ) -> tauri::Result<Menu<R>> {
-    build_desktop_menu(handle, &[])
+    build_desktop_menu(handle, &[], DIGEST_STATUS_IDLE)
 }
 
 fn build_desktop_menu<R: tauri::Runtime>(
     handle: &tauri::AppHandle<R>,
     recent_vaults: &[PathBuf],
+    digest_status: &str,
 ) -> tauri::Result<Menu<R>> {
     let vault_menu = build_vault_menu(handle, recent_vaults)?;
-    let digest_menu = build_digest_menu(handle)?;
+    let digest_menu = build_digest_menu(handle, digest_status)?;
     let menu = Menu::default(handle)?;
     menu.insert(&vault_menu, 1)?;
     menu.insert(&digest_menu, 2)?;
@@ -712,10 +754,14 @@ fn build_recent_vault_menu<R: tauri::Runtime>(
         return Ok(recent_menu);
     }
 
-    for (index, vault) in vaults.iter().enumerate() {
+    for vault in vaults {
+        // recent-vaults.json only ever holds UTF-8 paths.
+        let Some(id) = open_recent_vault_menu_id(vault) else {
+            continue;
+        };
         let item = MenuItem::with_id(
             handle,
-            open_recent_vault_menu_id(index),
+            id,
             recent_vault_menu_label(vault),
             true,
             None::<&str>,
@@ -725,11 +771,14 @@ fn build_recent_vault_menu<R: tauri::Runtime>(
     Ok(recent_menu)
 }
 
-fn build_digest_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> tauri::Result<Submenu<R>> {
+fn build_digest_menu<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+    status: &str,
+) -> tauri::Result<Submenu<R>> {
     let digest_status = MenuItem::with_id(
         handle,
         MENU_DIGEST_STATUS,
-        digest_status_menu_label("idle"),
+        digest_status_menu_label(status),
         false,
         None::<&str>,
     )?;
@@ -744,7 +793,7 @@ fn build_digest_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> tauri::
     )?;
     Submenu::with_id_and_items(
         handle,
-        "digest",
+        MENU_DIGEST,
         "Digest",
         true,
         &[&digest_status, &open_digest, &pull_digest],
@@ -755,7 +804,13 @@ fn refresh_desktop_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let vaults = recent_vaults_path(app)
         .map(|path| load_valid_recent_vaults(&path))
         .unwrap_or_default();
-    let menu = build_desktop_menu(app, &vaults)
+    let digest_status = app
+        .state::<DesktopState>()
+        .digest_status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let menu = build_desktop_menu(app, &vaults, &digest_status)
         .map_err(|err| format!("failed to rebuild desktop menu: {err}"))?;
     app.set_menu(menu)
         .map(|_| ())
@@ -767,6 +822,31 @@ fn recent_vaults_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Pa
         .app_config_dir()
         .map(|dir| dir.join(recent_vaults_filename()))
         .map_err(|err| format!("failed to resolve desktop config directory: {err}"))
+}
+
+fn backend_port_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| {
+            dir.join(scoped_desktop_state_filename(
+                BACKEND_PORT_FILENAME,
+                desktop_data_scope(),
+            ))
+        })
+        .map_err(|err| format!("failed to resolve desktop config directory: {err}"))
+}
+
+/// Best effort, like the recent-vaults record: a failed write only costs the
+/// next launch a stable origin.
+fn remember_backend_port(
+    path: &Path,
+    preferred: Option<u16>,
+    used: u16,
+    held_by_previous_backend: Option<u16>,
+) {
+    if should_persist_port(preferred, used, held_by_previous_backend) {
+        let _ = save_preferred_port(path, used);
+    }
 }
 
 fn drive_account_vault_path<R: tauri::Runtime>(
@@ -814,38 +894,13 @@ fn drive_account_status<R: tauri::Runtime>(
     })
 }
 
-fn run_backend_cli(vault: &Path, args: &[String]) -> Result<String, String> {
+fn run_backend_cli(vault: &Path, args: &[String], lifetime: CliLifetime) -> Result<String, String> {
     let repo_root = repo_root_from_manifest()?;
     let current_exe = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current executable: {err}"))?;
     let backend_program =
         resolve_backend_program(std::env::var_os(BACKEND_BIN_ENV), &current_exe, &repo_root)?;
-    let output = std::process::Command::new(&backend_program.executable)
-        .args(&backend_program.prefix_args)
-        .args(args)
-        .env(VAULT_ENV, vault)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("failed to run knowlet backend command: {err}"))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(format!(
-        "knowlet backend command failed with status {}{}\n{}",
-        output.status,
-        if stdout.trim().is_empty() {
-            String::new()
-        } else {
-            format!("\nstdout:\n{}", stdout.trim())
-        },
-        if stderr.trim().is_empty() {
-            "stderr: <empty>".to_string()
-        } else {
-            format!("stderr:\n{}", stderr.trim())
-        }
-    ))
+    run_backend_command(&backend_program, vault, args, lifetime)
 }
 
 fn open_vault_from_menu(app: &tauri::AppHandle) -> Result<(), String> {
@@ -856,13 +911,9 @@ fn open_vault_from_menu(app: &tauri::AppHandle) -> Result<(), String> {
     switch_to_vault(app, vault).map(|_| ())
 }
 
-fn open_recent_vault_from_menu(app: &tauri::AppHandle, index: usize) -> Result<(), String> {
-    let recent_vaults_path = recent_vaults_path(app)?;
-    let vaults = load_valid_recent_vaults(&recent_vaults_path);
-    let vault = vaults
-        .get(index)
-        .ok_or_else(|| "recent vault is no longer available".to_string())?
-        .clone();
+fn open_recent_vault_from_menu(app: &tauri::AppHandle, vault: &Path) -> Result<(), String> {
+    let vault = validate_vault_dir(vault)
+        .map_err(|err| format!("recent vault is no longer available: {err}"))?;
     switch_to_vault(app, vault).map(|_| ())
 }
 
@@ -872,12 +923,13 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
         .vault_switch
         .lock()
         .map_err(|_| "desktop vault switch lock poisoned".to_string())?;
-    let current_vault = state
+    let (current_vault, current_port) = state
         .backend
         .lock()
         .map_err(|_| "desktop backend state lock poisoned".to_string())?
         .as_ref()
-        .map(|backend| backend.vault.clone());
+        .map(|backend| (backend.vault.clone(), backend.port))
+        .unzip();
     if current_vault.as_ref() == Some(&vault) {
         record_vault_as_recent(app, &vault);
         refresh_desktop_menu(app)?;
@@ -901,8 +953,10 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
         .map_err(|err| format!("failed to resolve current executable: {err}"))?;
     let dev_frontend_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
     let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
+    let port_path = backend_port_path(app).ok();
+    let preferred_port = port_path.as_deref().and_then(load_preferred_port);
     emit_vault_switch_start(app, &vault);
-    let backend = match BackendProcess::start(vault.clone(), frontend_dist) {
+    let backend = match BackendProcess::start(vault.clone(), frontend_dist, preferred_port) {
         Ok(backend) => backend,
         Err(err) => {
             emit_vault_switch_end(app);
@@ -913,6 +967,9 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
     if let Err(err) = open_main_window(app, &url) {
         emit_vault_switch_end(app);
         return Err(err);
+    }
+    if let Some(path) = &port_path {
+        remember_backend_port(path, preferred_port, backend.port, current_port);
     }
 
     let previous = state
@@ -962,22 +1019,17 @@ fn show_vault_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(
             .map_err(|err| format!("failed to focus vault launcher: {err}"));
     }
 
-    WebviewWindowBuilder::new(
-        app,
-        WINDOW_VAULT_LAUNCHER,
-        WebviewUrl::App(VAULT_LAUNCHER_URL.into()),
+    build_desktop_window(
+        WebviewWindowBuilder::new(
+            app,
+            WINDOW_VAULT_LAUNCHER,
+            WebviewUrl::App(VAULT_LAUNCHER_URL.into()),
+        )
+        .title("Knowlet Vaults")
+        .inner_size(920.0, 640.0)
+        .min_inner_size(760.0, 560.0),
+        "vault launcher",
     )
-    .title("Knowlet Vaults")
-    .inner_size(920.0, 640.0)
-    .min_inner_size(760.0, 560.0)
-    .resizable(true)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("failed to open vault launcher: {err}"))
-    .and_then(|window| {
-        restore_desktop_window_state(&window)?;
-        show_and_focus_window(&window, "vault launcher")
-    })
 }
 
 fn open_main_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
@@ -993,22 +1045,115 @@ fn open_main_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
             .map_err(|err| format!("failed to focus Knowlet window: {err}"));
     }
 
-    WebviewWindowBuilder::new(
-        app,
-        WINDOW_MAIN,
-        WebviewUrl::External(url.parse().map_err(|err| format!("{err}"))?),
+    build_desktop_window(
+        WebviewWindowBuilder::new(
+            app,
+            WINDOW_MAIN,
+            WebviewUrl::External(url.parse().map_err(|err| format!("{err}"))?),
+        )
+        .title("Knowlet")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(980.0, 640.0),
+        "Knowlet window",
     )
-    .title("Knowlet")
-    .inner_size(1280.0, 860.0)
-    .min_inner_size(980.0, 640.0)
-    .resizable(true)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("failed to open Knowlet window: {err}"))
-    .and_then(|window| {
-        restore_desktop_window_state(&window)?;
-        show_and_focus_window(&window, "Knowlet window")
-    })
+}
+
+/// Builds a window hidden, restores its saved geometry, and shows it once its
+/// first page load finishes (VS Code / Electron's `ready-to-show` pattern).
+///
+/// On macOS, tao applies the restored size, position and maximize
+/// asynchronously on the main queue, while `show()` is synchronous. Showing
+/// right after `restore_state` therefore put the window on screen at its
+/// default size and then animated it to the saved frame. By the time the
+/// first page load finishes those queued changes have run, so the window
+/// appears at its final frame with its content already painted.
+fn build_desktop_window<R: tauri::Runtime>(
+    builder: WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
+    description: &'static str,
+) -> Result<(), String> {
+    let reveal = Arc::new(WindowReveal::default());
+    let reveal_on_load = Arc::clone(&reveal);
+    let window = builder
+        .resizable(true)
+        .visible(false)
+        .on_page_load(move |window, payload| {
+            // Page-load callbacks run on the main thread.
+            if should_reveal_on_page_load(payload.event()) && reveal_on_load.claim() {
+                reveal_new_window(&window, description);
+            }
+        })
+        .build()
+        .map_err(|err| format!("failed to open {description}: {err}"))?;
+    // The page-load handler is already attached, so failing here would leave
+    // a window that still appears while the caller reports a failed launch.
+    // A geometry restore is cosmetic: fall back to the default frame.
+    let _ = restore_desktop_window_state(&window);
+
+    std::thread::spawn(move || {
+        std::thread::sleep(WINDOW_REVEAL_FALLBACK);
+        if reveal.claim() {
+            let target = window.clone();
+            let _ = window.run_on_main_thread(move || reveal_new_window(&target, description));
+        }
+    });
+    Ok(())
+}
+
+/// Shows a new window for the first time. Must run on the main thread.
+fn reveal_new_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, description: &str) {
+    // The window is already at its final frame, but macOS still scales a newly
+    // ordered-in window up from ~98%, which reads as the window resizing at
+    // launch. Windows Safari or Activity Monitor restore at launch appear
+    // without it; later hides and shows keep the system animation.
+    #[cfg(target_os = "macos")]
+    macos_window::set_animation_behavior(window, macos_window::ANIMATION_BEHAVIOR_NONE);
+    let _ = show_and_focus_window(window, description);
+    #[cfg(target_os = "macos")]
+    macos_window::set_animation_behavior(window, macos_window::ANIMATION_BEHAVIOR_DEFAULT);
+}
+
+#[cfg(target_os = "macos")]
+mod macos_window {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    // NSWindowAnimationBehavior values from AppKit's NSWindow.h.
+    pub const ANIMATION_BEHAVIOR_DEFAULT: isize = 0;
+    pub const ANIMATION_BEHAVIOR_NONE: isize = 2;
+
+    /// Must be called on the main thread.
+    pub fn set_animation_behavior<R: tauri::Runtime>(
+        window: &tauri::WebviewWindow<R>,
+        behavior: isize,
+    ) {
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        // SAFETY: tao owns a live NSWindow for every open Tauri window, and
+        // the caller runs on the main thread as AppKit requires.
+        unsafe {
+            let Some(ns_window) = (ns_window as *const AnyObject).as_ref() else {
+                return;
+            };
+            let _: () = msg_send![ns_window, setAnimationBehavior: behavior];
+        }
+    }
+}
+
+fn should_reveal_on_page_load(event: PageLoadEvent) -> bool {
+    matches!(event, PageLoadEvent::Finished)
+}
+
+/// Lets exactly one of the page-load handler and the fallback timer show a new
+/// window. Later page loads (reloads, vault switches) must not re-show a
+/// window the user has hidden.
+#[derive(Default)]
+struct WindowReveal(AtomicBool);
+
+impl WindowReveal {
+    fn claim(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
 }
 
 fn close_vault_launcher(app: &tauri::AppHandle) {
@@ -1062,12 +1207,16 @@ fn emit_vault_switch_end(app: &tauri::AppHandle) {
     let _ = app.emit_to(WINDOW_MAIN, EVENT_VAULT_SWITCH_END, ());
 }
 
-fn open_recent_vault_menu_id(index: usize) -> String {
-    format!("{MENU_OPEN_RECENT_VAULT_PREFIX}{index}")
+fn open_recent_vault_menu_id(vault: &Path) -> Option<String> {
+    Some(format!(
+        "{MENU_OPEN_RECENT_VAULT_PREFIX}{}",
+        vault.to_str()?
+    ))
 }
 
-fn parse_open_recent_vault_menu_id(id: &str) -> Option<usize> {
-    id.strip_prefix(MENU_OPEN_RECENT_VAULT_PREFIX)?.parse().ok()
+fn parse_open_recent_vault_menu_id(id: &str) -> Option<PathBuf> {
+    let vault = Path::new(id.strip_prefix(MENU_OPEN_RECENT_VAULT_PREFIX)?);
+    vault.is_absolute().then(|| vault.to_path_buf())
 }
 
 fn recent_vault_menu_label(path: &std::path::Path) -> String {
@@ -1086,14 +1235,15 @@ fn emit_to_main_window(app: &tauri::AppHandle, event: &str) {
 }
 
 fn update_digest_menu_status(app: &tauri::AppHandle, status: &str) -> Result<(), String> {
-    let Some(menu) = app.menu() else {
-        return Ok(());
-    };
-    let Some(item) = menu.get(MENU_DIGEST_STATUS) else {
-        return Ok(());
-    };
+    // Menu::get only searches top-level entries; the status item sits inside
+    // the Digest submenu.
+    let item = app
+        .menu()
+        .and_then(|menu| menu.get(MENU_DIGEST))
+        .and_then(|digest| digest.as_submenu()?.get(MENU_DIGEST_STATUS))
+        .ok_or_else(|| "Digest menu status item is missing".to_string())?;
     let Some(item) = item.as_menuitem() else {
-        return Ok(());
+        return Err("Digest menu status entry is not a menu item".to_string());
     };
     item.set_text(digest_status_menu_label(status))
         .map_err(|err| format!("failed to update Digest menu status: {err}"))?;
@@ -1150,6 +1300,150 @@ mod tests {
         assert!(has_window(super::WINDOW_VAULT_LAUNCHER));
     }
 
+    fn desktop_capabilities() -> Vec<serde_json::Value> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut capabilities = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| {
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                    .unwrap_or_else(|err| panic!("{} is not valid JSON: {err}", path.display()))
+            })
+            .collect::<Vec<serde_json::Value>>();
+        capabilities.sort_by_key(|capability| capability["identifier"].to_string());
+        capabilities
+    }
+
+    fn json_strings(value: &serde_json::Value) -> Vec<&str> {
+        value
+            .as_array()
+            .map(|items| items.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// `desktop_*` command names a frontend source file passes to invoke().
+    fn invoked_desktop_commands(source: &str) -> Vec<String> {
+        let mut commands = source
+            .split("\"desktop_")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"'))
+            .filter(|(name, _)| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .map(|(name, _)| format!("desktop_{name}"))
+            .collect::<Vec<_>>();
+        commands.sort();
+        commands.dedup();
+        commands
+    }
+
+    /// Whether some capability lets `window` call `command` from `origin`
+    /// (`None` = the app's own local pages, `Some(url)` = a remote pattern).
+    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
+        let permission = format!("allow-{}", command.replace('_', "-"));
+        desktop_capabilities().iter().any(|capability| {
+            let origin_allowed = match origin {
+                None => capability["local"].as_bool().unwrap_or(true),
+                Some(url) => json_strings(&capability["remote"]["urls"]).contains(&url),
+            };
+            origin_allowed
+                && json_strings(&capability["windows"]).contains(&window)
+                && json_strings(&capability["permissions"]).contains(&permission.as_str())
+        })
+    }
+
+    #[test]
+    fn desktop_capabilities_grant_every_command_the_frontend_invokes() {
+        // Tauri rejects app commands from the backend-served (remote) page
+        // unless a capability grants them, and once the app declares a
+        // manifest it checks the launcher's local page too. A rejected
+        // invoke is swallowed by the callers, so nothing else would notice.
+        let main_window =
+            invoked_desktop_commands(include_str!("../../src/components/AppShell/AppShell.tsx"));
+        let launcher = invoked_desktop_commands(include_str!(
+            "../../src/components/DesktopVaultLauncher.tsx"
+        ));
+        assert!(main_window.contains(&"desktop_set_digest_status".to_string()));
+        assert!(launcher.contains(&"desktop_open_vault".to_string()));
+
+        for command in &main_window {
+            for origin in ["http://127.0.0.1:*", "http://localhost:*"] {
+                assert!(
+                    command_allowed(command, super::WINDOW_MAIN, Some(origin)),
+                    "main window ({origin}) cannot call {command}"
+                );
+            }
+        }
+        for command in &launcher {
+            assert!(
+                command_allowed(command, super::WINDOW_VAULT_LAUNCHER, None),
+                "vault launcher cannot call {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn backend_served_pages_cannot_manage_vaults() {
+        // The main window shows whatever the loopback backend serves; only
+        // the bundled launcher page may switch, create, restore or delete.
+        for capability in desktop_capabilities() {
+            if json_strings(&capability["remote"]["urls"]).is_empty() {
+                continue;
+            }
+            let permissions = json_strings(&capability["permissions"]);
+            for command in [
+                "desktop_open_vault",
+                "desktop_create_vault",
+                "desktop_delete_vault",
+                "desktop_restore_remote_vault",
+                "desktop_drive_connect",
+            ] {
+                let permission = format!("allow-{}", command.replace('_', "-"));
+                assert!(
+                    !permissions.contains(&permission.as_str()),
+                    "{} grants {permission} to remote pages",
+                    capability["identifier"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn app_manifest_declares_every_registered_command() {
+        // Permissions only exist for commands listed in build.rs, and a
+        // capability naming a missing permission fails the build.
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("lib.rs registers its commands with generate_handler!");
+        let build_script = include_str!("../build.rs");
+        for command in handler.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            assert!(
+                build_script.contains(&format!("\"{command}\"")),
+                "build.rs app manifest is missing {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn digest_status_is_updated_inside_the_digest_submenu() {
+        // Menu::get only searches top-level entries; the status item lives
+        // in the Digest submenu, so a top-level lookup silently found nothing.
+        let source = include_str!("lib.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("lib.rs has non-test code");
+        let update = source
+            .split("fn update_digest_menu_status")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn ").next())
+            .expect("lib.rs updates the Digest status item");
+
+        assert!(update.contains(".get(MENU_DIGEST)"), "{update}");
+        assert!(update.contains(".get(MENU_DIGEST_STATUS)"), "{update}");
+    }
+
     #[test]
     fn desktop_capability_allows_window_state_plugin() {
         let capability: serde_json::Value =
@@ -1185,6 +1479,41 @@ mod tests {
         assert!(source.contains("tauri_plugin_window_state::Builder::new()"));
         assert!(source.contains(".with_state_flags(desktop_window_state_flags())"));
         assert!(source.contains(".with_filename(desktop_window_state_filename())"));
+    }
+
+    #[test]
+    fn desktop_windows_restore_their_state_exactly_once() {
+        // The plugin restores every new window in on_window_ready, and the
+        // window builders restore again before the first show. Two restores of
+        // a maximized window queue two macOS zooms, which toggle: the window
+        // visibly grew, shrank and grew again at launch.
+        let source = include_str!("lib.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("lib.rs has non-test code");
+
+        assert!(source.contains(".skip_initial_state(WINDOW_MAIN)"));
+        assert!(source.contains(".skip_initial_state(WINDOW_VAULT_LAUNCHER)"));
+    }
+
+    #[test]
+    fn desktop_windows_reveal_only_after_first_page_load() {
+        use tauri::webview::PageLoadEvent;
+
+        assert!(!super::should_reveal_on_page_load(PageLoadEvent::Started));
+        assert!(super::should_reveal_on_page_load(PageLoadEvent::Finished));
+    }
+
+    #[test]
+    fn desktop_window_reveal_happens_once() {
+        // Page load and the fallback timer race to show a new window; only the
+        // first may show it, so a later reload of a window the user hid (Cmd+W)
+        // does not pop it back up.
+        let reveal = super::WindowReveal::default();
+
+        assert!(reveal.claim());
+        assert!(!reveal.claim());
+        assert!(!reveal.claim());
     }
 
     #[test]
@@ -1249,13 +1578,22 @@ mod tests {
     }
 
     #[test]
-    fn open_recent_vault_menu_id_round_trips_index() {
+    fn open_recent_vault_menu_item_opens_the_vault_it_shows() {
+        // The click must not be resolved against a reloaded list: an entry
+        // that reappears or disappears meanwhile would shift every index.
+        let vault = std::path::Path::new("/Volumes/SSD/Research Notes-2");
+        let id = super::open_recent_vault_menu_id(vault).unwrap();
+
         assert_eq!(
-            super::parse_open_recent_vault_menu_id("open-recent-vault-3"),
-            Some(3)
+            super::parse_open_recent_vault_menu_id(&id),
+            Some(vault.to_path_buf())
         );
         assert_eq!(
-            super::parse_open_recent_vault_menu_id("open-recent-vault-not-a-number"),
+            super::parse_open_recent_vault_menu_id(super::MENU_OPEN_RECENT_VAULT_EMPTY),
+            None
+        );
+        assert_eq!(
+            super::parse_open_recent_vault_menu_id(super::MENU_OPEN_RECENT_VAULT),
             None
         );
         assert_eq!(super::parse_open_recent_vault_menu_id("open-vault"), None);

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import Any
 
 import httpx
@@ -119,12 +120,51 @@ def _strip_html(html: str) -> str:
         import trafilatura
 
         out = trafilatura.extract(html, include_links=False, include_tables=False)
-        return out or ""
     except Exception:
-        # Fallback: naive tag strip
-        import re
+        out = None
+    # trafilatura looks for an article body and returns None for the short
+    # fragments most feeds put in <description> / <summary>.
+    return out if out and out.strip() else _html_to_text(html)
 
-        return re.sub(r"<[^>]+>", "", html)
+
+_BLOCK_TAGS = frozenset(
+    {"p", "div", "br", "li", "ul", "ol", "tr", "blockquote", "pre", "section", "article"}
+    | {f"h{i}" for i in range(1, 7)}
+)
+_SKIP_TAGS = frozenset({"script", "style", "template", "noscript"})
+
+
+class _TextCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            self.parts.append(data)
+
+
+def _html_to_text(html: str) -> str:
+    """Plain text of an HTML fragment: tags dropped, entities decoded, one
+    line per block element."""
+    parser = _TextCollector()
+    parser.feed(html)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def _fetch_url(url: str) -> list[SourceItem]:

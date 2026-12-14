@@ -12,8 +12,10 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from knowlet.config import (
+    ConfigLoadError,
     KnowletConfig,
     VaultNotFoundError,
     find_vault,
@@ -33,7 +35,7 @@ def resolve_vault_or_die() -> Vault:
     try:
         root = find_vault()
     except VaultNotFoundError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=2) from exc
     # Phase 2 E — every vault gets the audit log (Slice 4.B) and
     # backup store (Slice 4.E) attached. Producer methods emit
@@ -49,8 +51,23 @@ def resolve_vault_or_die() -> Vault:
     )
 
 
+def print_config_error(exc: ConfigLoadError) -> None:
+    # soft_wrap: no hard breaks inside the path — the desktop app shows
+    # this verbatim from the backend log tail.
+    err_console.print(
+        f"[red]cannot load config file[/red] {escape(str(exc.path))}\n"
+        f"  {escape(exc.problem)}\n"
+        "[dim]fix the file by hand, or move it aside and run `knowlet config init`.[/dim]",
+        soft_wrap=True,
+    )
+
+
 def load_config_or_default(vault: Vault) -> KnowletConfig:
-    cfg = load_config(vault.root)
+    try:
+        cfg = load_config(vault.root)
+    except ConfigLoadError as exc:
+        print_config_error(exc)
+        raise typer.Exit(code=2) from exc
     # Activate the configured UI language for everything downstream.
     set_language(cfg.general.language)
     return cfg
@@ -91,8 +108,8 @@ def render_notes_table(rows: list[dict[str, Any]], recent: bool) -> None:
     for r in rows:
         table.add_row(
             r["id"][:8] + "…",
-            r["title"],
-            ", ".join(r["tags"]),
+            escape(r["title"]),
+            escape(", ".join(r["tags"])),
             r["updated_at"] if recent else r["created_at"],
         )
     console.print(table)

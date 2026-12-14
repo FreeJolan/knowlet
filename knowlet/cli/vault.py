@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
+from zipfile import BadZipFile
 
 import typer
 from rich.markup import escape
 from rich.panel import Panel
 
-from knowlet.cli._common import console, err_console, resolve_vault_or_die
-from knowlet.config import KnowletConfig, config_path, load_config, save_config
+from knowlet.cli._common import console, err_console, print_config_error, resolve_vault_or_die
+from knowlet.cli._sync_marks import mark_dirty
+from knowlet.config import ConfigLoadError, KnowletConfig, config_path, load_config, save_config
 from knowlet.core.i18n import set_language, t
 from knowlet.core.note import Note
 from knowlet.core.vault import Vault
@@ -38,7 +41,11 @@ def vault_init(
     cfg_path = config_path(vault.root)
     if not cfg_path.exists():
         save_config(vault.root, KnowletConfig())
-    cfg = load_config(vault.root)
+    try:
+        cfg = load_config(vault.root)
+    except ConfigLoadError as exc:
+        print_config_error(exc)
+        raise typer.Exit(code=2) from exc
     set_language(cfg.general.language)
     console.print(
         Panel.fit(
@@ -79,7 +86,18 @@ def vault_migrate_filenames(
         try:
             note = Note.from_file(path)
         except Exception as exc:
-            err_console.print(f"[yellow]skip[/yellow] {path.name}: {exc}")
+            err_console.print(f"[yellow]skip[/yellow] {escape(path.name)}: {escape(str(exc))}")
+            skipped_no_id.append(path)
+            continue
+        if (
+            note.frontmatter_status != "valid"
+            or note.id_assigned
+            or not path.stem.startswith(note.id)
+        ):
+            # No frontmatter id, or not named `<id>-<slug>`: a hand-named
+            # file. Its name is often its only title, so a fresh-ULID
+            # rename would lose it.
+            console.print(f"[dim]skip {escape(path.name)}: no <id> prefix, left alone[/dim]")
             skipped_no_id.append(path)
             continue
         target = vault.notes_dir / f"{note.id}.md"
@@ -88,7 +106,7 @@ def vault_migrate_filenames(
             continue
         if target.exists():
             err_console.print(
-                f"[red]collision[/red] {path.name} → {target.name} already exists, leaving in place"
+                f"[red]collision[/red] {escape(path.name)} → {target.name} already exists, leaving in place"
             )
             collisions.append(path)
             continue
@@ -102,10 +120,10 @@ def vault_migrate_filenames(
 
     for src, dst in renamed:
         if dry_run:
-            console.print(f"[dim]would rename[/dim] {src.name} → {dst.name}")
+            console.print(f"[dim]would rename[/dim] {escape(src.name)} → {dst.name}")
         else:
             src.rename(dst)
-            console.print(f"[green]renamed[/green] {src.name} → {dst.name}")
+            console.print(f"[green]renamed[/green] {escape(src.name)} → {dst.name}")
 
     if dry_run:
         console.print(
@@ -395,6 +413,7 @@ def vault_restore_snapshot(
     from rich.prompt import Confirm
 
     from knowlet.core.index import delete_index_db
+    from knowlet.core.sync.state import sync_state_db_path
 
     vault = resolve_vault_or_die()
     snap_dir = vault.state_dir / SNAPSHOT_DIR_NAME
@@ -454,18 +473,73 @@ def vault_restore_snapshot(
     # next to the live one's WAL: SQLite would replay it on open and
     # silently undo the restore. Drop those sidecars first; any sidecars
     # the snapshot itself carries are copied back after.
+    #
+    # The live sync_state.sqlite is kept: it records what Drive holds
+    # now. The snapshot's copy would make the restored files look synced
+    # at old revisions, and the next sync would pull Drive's newer copies
+    # right over the restore.
+    snap_sync_state = sync_state_db_path(src_root)
     for snap_db in src_root.rglob("*"):
+        if snap_db == snap_sync_state:
+            continue
         if snap_db.is_file() and _is_sqlite_db(snap_db):
             _remove_sqlite_sidecars(vault.root / snap_db.relative_to(src_root))
+
+    def _keep_live_sync_state(directory: str, names: list[str]) -> list[str]:
+        if Path(directory) != snap_sync_state.parent:
+            return []
+        return [n for n in names if n.startswith(snap_sync_state.name)]
+
     for entry in src_root.iterdir():
         dst = vault.root / entry.name
         if entry.is_file():
             _restore_copy(entry, dst)
         elif entry.is_dir():
-            shutil.copytree(entry, dst, copy_function=_restore_copy, dirs_exist_ok=True)
+            shutil.copytree(
+                entry,
+                dst,
+                ignore=_keep_live_sync_state,
+                copy_function=_restore_copy,
+                dirs_exist_ok=True,
+            )
+
+    # 5. Restored files are local changes as far as sync is concerned.
+    _queue_restored_files_for_push(vault)
 
     console.print(f"[green]restored from {src_root.name}[/green]")
     console.print("[dim]· run `knowlet reindex` to rebuild the search index[/dim]")
+
+
+def _queue_restored_files_for_push(vault: Vault) -> None:
+    """Mark every restored note and syncable vault file dirty so the push
+    drainer uploads it. Restored files keep their snapshot-time mtimes,
+    so without this a note looks unchanged-but-behind and the next sync
+    replaces it with Drive's copy. No-op for vaults without sync."""
+    from knowlet.cli._sync_marks import mark_dirty
+    from knowlet.core.sync.note_bookkeeping import sync_configured
+    from knowlet.core.sync.tracked_files import (
+        iter_syncable_vault_files,
+        queue_syncable_file_if_authenticated,
+    )
+
+    if not sync_configured(vault.root):
+        return
+    note_ids: list[str] = []
+    for path in vault.iter_note_paths():
+        try:
+            note_ids.append(Note.from_file(path).id)
+        except (OSError, UnicodeDecodeError):
+            note_ids.append(path.stem)
+    mark_dirty(vault.root, note_ids)
+    try:
+        for item in iter_syncable_vault_files(vault.root):
+            queue_syncable_file_if_authenticated(
+                vault_root=vault.root,
+                entity_type=item.entity_type,
+                entity_id=item.entity_id,
+            )
+    except Exception as exc:
+        err_console.print(f"[yellow]warning: sync bookkeeping failed: {exc}[/yellow]")
 
 
 # ---------------- Phase 2 E — export / import (portability) ----------
@@ -489,7 +563,8 @@ def vault_export(
     (config.toml, quick-actions.toml, favorites.json, events.sqlite)
     plus a MANIFEST.json. The index, sync credentials, on-disk
     snapshots, and per-file backups are NOT included (regeneratable
-    / sensitive / recursive).
+    / sensitive / recursive), and config.toml is written without its
+    API keys — re-enter them after a restore.
     """
     from datetime import datetime as _dt
 
@@ -555,7 +630,7 @@ def vault_import(
 
     from knowlet.core.portability import (
         detect_archive_mode,
-        merge_directory,
+        merge_into_vault,
         restore_archive,
     )
 
@@ -563,7 +638,10 @@ def vault_import(
         err_console.print(f"[red]not found:[/red] {source}")
         raise typer.Exit(code=2)
 
-    detected = mode or detect_archive_mode(source)
+    try:
+        detected = mode or detect_archive_mode(source)
+    except BadZipFile as exc:
+        _exit_bad_zip(source, exc)
     if detected not in ("restore", "merge"):
         err_console.print(f"[red]unknown mode:[/red] {detected!r}")
         raise typer.Exit(code=2)
@@ -576,7 +654,10 @@ def vault_import(
         if dest.exists() and any(dest.iterdir()):
             err_console.print(f"[red]target exists and is non-empty:[/red] {dest}")
             raise typer.Exit(code=2)
-        report = restore_archive(archive_path=source, target_dir=dest, dry_run=dry_run)
+        try:
+            report = restore_archive(archive_path=source, target_dir=dest, dry_run=dry_run)
+        except BadZipFile as exc:
+            _exit_bad_zip(source, exc)
         verb = "would restore" if dry_run else "restored"
         console.print(
             f"[green]{verb}[/green] {report.notes_created} note(s) + "
@@ -584,8 +665,9 @@ def vault_import(
             f"[bold]{report.target_path}[/bold]"
         )
         if not dry_run:
+            vault_env = shlex.quote(str(report.target_path))
             console.print(
-                f"[dim]· run `knowlet --vault {report.target_path} reindex` to build "
+                f"[dim]· run `KNOWLET_VAULT={escape(vault_env)} knowlet reindex` to build "
                 "the index for the restored vault[/dim]",
             )
         return
@@ -613,14 +695,8 @@ def vault_import(
         err_console.print("[red]merge mode requires a .zip or a directory[/red]")
         raise typer.Exit(code=2)
 
-    existing_titles = _existing_titles(vault.root)
     try:
-        report = merge_directory(
-            source_dir=walk_root,
-            vault_root=vault.root,
-            existing_titles=existing_titles,
-            dry_run=dry_run,
-        )
+        report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=dry_run)
     finally:
         if tmpdir is not None:
             shutil_rmtree_safe(tmpdir)
@@ -634,22 +710,18 @@ def vault_import(
         f"[bold]{report.target_path}[/bold]"
     )
     if not dry_run:
+        # Same sync trail as the web import; imported attachments are picked
+        # up by the next web session's untracked sweep.
+        mark_dirty(vault.root, report.created_note_ids)
         console.print("[dim]· run `knowlet reindex` to surface the new notes in search[/dim]")
 
 
-def _existing_titles(vault_root: Path) -> list[str]:
-    """Cheap title scan over notes/ without instantiating the full
-    runtime — just enough for merge-time collision detection."""
-    out: list[str] = []
-    notes_dir = vault_root / "notes"
-    if not notes_dir.exists():
-        return out
-    for p in notes_dir.rglob("*.md"):
-        with suppress(Exception):
-            note = Note.from_file(p)
-            if note.title:
-                out.append(note.title)
-    return out
+def _exit_bad_zip(source: Path, exc: BadZipFile) -> NoReturn:
+    err_console.print(
+        f"[red]not a readable .zip archive (truncated or corrupt):[/red] "
+        f"{escape(str(source))} — {escape(str(exc))}"
+    )
+    raise typer.Exit(code=2) from exc
 
 
 def shutil_rmtree_safe(path: Path) -> None:

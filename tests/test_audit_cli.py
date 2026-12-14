@@ -657,7 +657,8 @@ def test_snapshot_copies_live_wal_database_consistently(tmp_path, monkeypatch):
 
 def test_restore_snapshot_drops_stale_wal_sidecars(tmp_path, monkeypatch):
     vault, _cfg = _ready_vault(tmp_path, monkeypatch)
-    db = vault.state_dir / "sync_state.sqlite"
+    # Any restored database; sync_state.sqlite is deliberately kept live.
+    db = vault.state_dir / "events.sqlite"
     conn = _wal_db(db)
     conn.execute("INSERT INTO t VALUES ('A')")
     conn.commit()

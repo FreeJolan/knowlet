@@ -526,12 +526,17 @@ export interface ResolveMergeResponse {
   new_revision: string | null;
 }
 
+/** ``currentDriveRevision`` is the bundle revision the merge was built
+ *  from: the backend answers 409 (instead of overwriting) when Drive
+ *  moved while the merge editor was open. */
 export const resolveMerge = (
   noteId: string,
   mergedText: string,
+  currentDriveRevision: string | null,
 ): Promise<ResolveMergeResponse> =>
   request("POST", `/api/sync/resolve-merge/${encodeURIComponent(noteId)}`, {
     merged_text: mergedText,
+    current_drive_revision: currentDriveRevision,
   });
 
 // ---------- search (Phase 1 D slice 2) ----------

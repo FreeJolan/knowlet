@@ -213,12 +213,12 @@ def edit_profile_in_editor(profile_path: Path, lang: str = "en") -> UserProfile:
     The CLI subcommand `knowlet user edit` and the slash `:user edit` share
     this single backend function — see ADR-0008 (CLI parity discipline).
     """
-    import os
     import subprocess
 
+    from knowlet.core.editor import editor_command
+
     ensure_profile(profile_path, lang=lang)
-    editor = os.environ.get("EDITOR") or "vi"
-    subprocess.run([editor, str(profile_path)], check=True)  # noqa: S603 — editor is the user's own $EDITOR
+    subprocess.run(editor_command(profile_path), check=True)  # noqa: S603 — the user's own $EDITOR
     profile = read_profile(profile_path)
     assert profile is not None  # ensure_profile guaranteed it exists
     if profile.frontmatter_error is not None:

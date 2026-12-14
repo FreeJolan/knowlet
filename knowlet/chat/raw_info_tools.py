@@ -9,6 +9,7 @@ from knowlet.chat.digest_draft import (
     create_note_draft_from_info,
 )
 from knowlet.core.digest_items import RawInfoStore
+from knowlet.core.digest_review import DigestReviewError
 from knowlet.core.tools._registry import ToolContext, ToolDef
 
 
@@ -39,6 +40,11 @@ def _create_note_draft_from_info(args: dict[str, Any], ctx: ToolContext) -> dict
         return {
             "error": f"raw info not found: {info_id}",
             "suggestion": "pick an id from the current Digest review item",
+        }
+    except DigestReviewError as exc:
+        return {
+            "error": str(exc),
+            "suggestion": "this item already left the review queue; do not create another draft",
         }
     except RawInfoDraftError as exc:
         return {

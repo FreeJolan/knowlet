@@ -36,6 +36,8 @@ try {
         if (cmd === "desktop_recent_vaults") return [...recent];
         if (cmd === "desktop_open_vault") {
           await new Promise((resolve) => setTimeout(resolve, 500));
+          // Tauri rejects with the command's Err(String).
+          if (window.__KNOWLET_OPEN_VAULT_ERROR__) throw window.__KNOWLET_OPEN_VAULT_ERROR__;
           return {
             backend_url: "http://127.0.0.1:9999",
             vault: args.path,
@@ -104,6 +106,54 @@ try {
     const calls = await page.evaluate(() => window.__KNOWLET_TAURI_CALLS__);
     const lastOpen = calls.filter((c) => c.cmd === "desktop_open_vault").at(-1);
     assert(lastOpen?.args?.path === initialRecent[0].path, "open command receives vault path");
+  });
+
+  await runTest("a recent vault that fails to open keeps its error on screen", async () => {
+    const failure =
+      "knowlet backend exited before health check passed (exit status: 1)\n" +
+      "Backend log: /Users/jolan/Documents/Research Vault/.knowlet/desktop-backend.log\n" +
+      "Recent backend log:\nsqlite3.DatabaseError: database disk image is malformed";
+    await page.evaluate((message) => {
+      window.__KNOWLET_OPEN_VAULT_ERROR__ = message;
+    }, failure);
+    const recentCallsBefore = await page.evaluate(
+      () => window.__KNOWLET_TAURI_CALLS__.filter((c) => c.cmd === "desktop_recent_vaults").length,
+    );
+
+    await page.getByText("Research Vault", { exact: true }).click();
+    const overlay = page.locator('[data-testid="desktop-vault-switch-overlay"]');
+    await overlay.waitFor({ state: "visible", timeout: 1000 });
+    await overlay.waitFor({ state: "hidden", timeout: 3000 });
+
+    const error = page.getByText("knowlet backend exited before health check passed");
+    await error.waitFor({ state: "visible", timeout: 1000 });
+    const errorText = await error.textContent();
+    assert(
+      errorText?.includes("database disk image is malformed"),
+      `error keeps the backend log tail — got ${JSON.stringify(errorText)}`,
+    );
+    const box = await error.boundingBox();
+    assert(Boolean(box), "error has a layout box");
+    const hitsError = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.textContent?.includes("health check") ?? false,
+      { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 8) },
+    );
+    assert(hitsError, "error is not covered by another layer");
+
+    const recentCallsAfter = await page.evaluate(
+      () => window.__KNOWLET_TAURI_CALLS__.filter((c) => c.cmd === "desktop_recent_vaults").length,
+    );
+    assert(recentCallsAfter > recentCallsBefore, "recent list is refreshed after the failure");
+    await page
+      .getByText("Research Vault", { exact: true })
+      .waitFor({ state: "visible", timeout: 3000 });
+
+    // Refreshing the list by hand is how the user dismisses the message.
+    await page.getByTitle("Refresh recent vaults").click();
+    await error.waitFor({ state: "hidden", timeout: 1000 });
+    await page.evaluate(() => {
+      window.__KNOWLET_OPEN_VAULT_ERROR__ = undefined;
+    });
   });
 
   await runTest("recent vault delete opens a clear default-safe dialog", async () => {

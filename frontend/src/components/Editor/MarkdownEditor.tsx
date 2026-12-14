@@ -23,11 +23,19 @@ import { languages } from "@codemirror/language-data";
 import { EditorSelection, type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { TemplateSummary } from "@/api/client";
 import type { TreeFolder } from "@/api/types";
 
+import { type DetachedReplace, detachedEdits } from "./detachedEdits";
 import { imageUploadExtension } from "./imageUpload";
 import { richTextPasteExtension } from "./richTextPaste";
 import { templateSlashSource } from "./templateSlash";
@@ -124,6 +132,16 @@ const paperTheme = EditorView.theme({
   },
 });
 
+// Module constant: @uiw/react-codemirror reconfigures the whole editor
+// whenever this object's identity changes (and each reconfigure mounts a
+// fresh theme style module that is never removed).
+const BASIC_SETUP = {
+  lineNumbers: false,
+  foldGutter: false,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+};
+
 type Props = {
   /**
    * Seeds the editor doc on mount. Updates to this prop AFTER mount are
@@ -163,6 +181,12 @@ type Props = {
    * Receives `null` on unmount so the parent can drop its ref.
    */
   onViewMount?: (view: EditorView | null) => void;
+  /**
+   * An image upload or template insert finished after this editor was
+   * unmounted: replace `marker` with `replacement` in the note it showed.
+   * Called with the props of the editor's last render.
+   */
+  onDetachedReplace?: DetachedReplace;
 };
 
 export function MarkdownEditor({
@@ -177,6 +201,7 @@ export function MarkdownEditor({
   substituteTemplate,
   templateSlashLabels,
   onViewMount,
+  onDetachedReplace,
 }: Props) {
   // @uiw/react-codemirror replaces the whole document whenever its
   // `value` prop differs from the doc, so the seed is frozen at mount.
@@ -185,7 +210,12 @@ export function MarkdownEditor({
   // The extensions are built once per mount (rebuilding reconfigures the
   // live editor); their callbacks read the latest props through this
   // ref so e.g. `{{title}}` substitution sees a title renamed in place.
+  // After unmount it keeps the last props, which is what a late async
+  // edit (`onDetachedReplace`) needs: the note this editor showed.
   const latest = useRef({
+    onChange,
+    onViewMount,
+    onDetachedReplace,
     getTree,
     getNoteBody,
     getTemplates,
@@ -195,6 +225,9 @@ export function MarkdownEditor({
   });
   useLayoutEffect(() => {
     latest.current = {
+      onChange,
+      onViewMount,
+      onDetachedReplace,
       getTree,
       getNoteBody,
       getTemplates,
@@ -203,6 +236,17 @@ export function MarkdownEditor({
       templateSlashLabels,
     };
   });
+  // Stable identity for the same reason as BASIC_SETUP: `onChange` is a
+  // reconfigure trigger in @uiw/react-codemirror, and the parent's
+  // handler changes on most of its renders.
+  const handleChange = useCallback(
+    (next: string) => latest.current.onChange(next),
+    [],
+  );
+
+  // The wrapper doesn't report unmount; do it here so the parent never
+  // keeps (and attaches listeners to) a destroyed view.
+  useEffect(() => () => latest.current.onViewMount?.(null), []);
 
   const extensions = useMemo<Extension[]>(() => {
     // Collect all our domain completion sources into a single
@@ -247,6 +291,9 @@ export function MarkdownEditor({
       markdownKeymap,
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       imageUploadExtension(),
+      detachedEdits((marker, replacement) =>
+        latest.current.onDetachedReplace?.(marker, replacement),
+      ),
       richTextPasteExtension(),
       ...(sources.length > 0
         ? [
@@ -272,22 +319,15 @@ export function MarkdownEditor({
       // Constant for the lifetime of this mount, so react-codemirror's
       // value-sync effect never pushes text back into the editor.
       value={seed}
-      onChange={onChange}
+      onChange={handleChange}
       onBlur={onBlur}
       extensions={extensions}
-      basicSetup={{
-        lineNumbers: false,
-        foldGutter: false,
-        highlightActiveLine: false,
-        highlightActiveLineGutter: false,
-      }}
+      basicSetup={BASIC_SETUP}
       readOnly={readOnly ?? false}
       theme="none"
       style={{ height: "100%" }}
       // @uiw/react-codemirror fires this once after the EditorView is
-      // first constructed; null isn't passed on unmount (the wrapper
-      // doesn't expose that) so we settle for "view set when mounted,
-      // stale ref dropped by parent on next note's mount via key=".
+      // first constructed; the unmount effect above reports null.
       onCreateEditor={(view) => {
         onViewMount?.(view);
       }}
