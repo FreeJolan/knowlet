@@ -210,3 +210,100 @@ def test_repl_tool_call_previews_print_arguments_literally(capsys):
     assert "[/dev/null]" in out.out
     assert "bad [/q]" in out.out
     assert "boom [/e]" in out.err
+
+
+# --------------------------------------------------------------- discuss / check-note
+
+
+class _FakeSession:
+    def __init__(self, events: list[Any]) -> None:
+        self.history: list[dict[str, str]] = []
+        self._events = events
+
+    def user_turn_stream(self, _text: str) -> Any:
+        return iter(self._events)
+
+
+def _fake_chat_runtime(vault: Vault, monkeypatch: pytest.MonkeyPatch, events: list[Any]) -> None:
+    import knowlet.chat.bootstrap as bootstrap_mod
+    import knowlet.chat.note_chat as note_chat_mod
+    from tests.test_audit_cli import _open_index
+
+    idx = _open_index(vault)
+    runtime = SimpleNamespace(
+        index=idx,
+        vault=vault,
+        session=SimpleNamespace(llm=None, registry=None, ctx=None),
+        close=idx.close,
+    )
+    monkeypatch.setattr(bootstrap_mod, "bootstrap_chat", lambda *_a, **_k: (runtime, None))
+    monkeypatch.setattr(
+        note_chat_mod, "build_note_chat_session", lambda **_k: _FakeSession(events)
+    )
+
+
+def test_discuss_accepts_ls_id_prefix_and_prints_tool_args_literally(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title=CRASHING, body="body")
+    _write_and_index(vault, note)
+    _fake_chat_runtime(
+        vault,
+        monkeypatch,
+        [
+            ToolCallEvent(name="search_notes", arguments={"q": "[/dev/null]"}),
+            ToolResultEvent(name="search_notes", payload={"error": "[/err]"}),
+            TurnDoneEvent(final_text="done"),
+        ],
+    )
+
+    result = runner.invoke(app, ["discuss", note.id[:8], "hello"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert CRASHING in result.output
+    assert "[/dev/null]" in result.output
+    assert "[/err]" in result.output
+
+
+def test_check_note_accepts_ls_id_prefix_and_prints_findings_literally(tmp_path, monkeypatch):
+    import knowlet.chat.note_check as note_check_mod
+    from knowlet.chat.note_check import CheckNoteFinding, CheckNoteReport
+
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Plain", body="body")
+    _write_and_index(vault, note)
+    _fake_chat_runtime(vault, monkeypatch, [])
+    report = CheckNoteReport(
+        summary="summary [/s]",
+        findings=[
+            CheckNoteFinding(
+                severity="minor",
+                paragraph=1,
+                quote="[/q]",
+                finding="[/f]",
+                why="[/w]",
+                suggestion="[/sg]",
+                fix_instruction="[/fi]",
+            )
+        ],
+    )
+    monkeypatch.setattr(note_check_mod, "check_note", lambda **_k: report)
+
+    result = runner.invoke(app, ["check-note", note.id[:8]])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    for literal in ("summary [/s]", "[/q]", "[/f]", "[/w]", "[/sg]", "[/fi]"):
+        assert literal in result.output
+
+
+def test_discuss_ambiguous_id_prefix_lists_candidates(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    a = Note(id="01JDK3F2" + "A" * 18, title="Alpha", body="a")
+    b = Note(id="01JDK3F2" + "B" * 18, title="Beta", body="b")
+    _write_and_index(vault, a)
+    _write_and_index(vault, b)
+    _fake_chat_runtime(vault, monkeypatch, [TurnDoneEvent(final_text="x")])
+
+    result = runner.invoke(app, ["discuss", "01JDK3F2", "hello"])
+
+    assert result.exit_code == 2, result.output
+    assert a.id in result.output and b.id in result.output

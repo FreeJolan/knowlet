@@ -64,7 +64,12 @@ from knowlet.core.digest_items import AmbiguousIdError
 from knowlet.core.drafts import AmbiguousDraftIdError
 from knowlet.core.embedding import make_backend
 from knowlet.core.i18n import set_language, t
-from knowlet.core.index import IndexDimensionMismatchError, delete_index_db, reindex_vault
+from knowlet.core.index import (
+    Index,
+    IndexDimensionMismatchError,
+    delete_index_db,
+    reindex_vault,
+)
 from knowlet.core.mining.task_store import AmbiguousTaskIdError
 from knowlet.core.vault import Vault
 
@@ -379,6 +384,33 @@ def chat(
 # ------------------------------------------------------------------ discuss
 
 
+def _resolve_note_arg(index: Index, note: str) -> dict[str, Any]:
+    """Resolve the ``note`` argument of ``discuss`` / ``check-note``: an
+    exact id, a unique id prefix (``ls`` prints 8-char prefixes), else the
+    most recently updated note whose title contains it (case-insensitive)."""
+    meta = index.get_note_meta(note)
+    if meta is not None:
+        return meta
+    rows = index.list_notes(limit=None, order="updated_at")
+    needle = note.strip()
+    id_hits = [r for r in rows if needle and r["id"].startswith(needle)]
+    if len(id_hits) > 1:
+        err_console.print(
+            f"[red]ambiguous prefix {escape(repr(needle))} matches {len(id_hits)} notes; "
+            "pass a longer id:[/red]"
+        )
+        for row in sorted(id_hits, key=lambda r: r["id"]):
+            err_console.print(f"  · {row['id']}  {escape(row.get('title') or '')}")
+        raise typer.Exit(code=2)
+    if id_hits:
+        return index.get_note_meta(id_hits[0]["id"]) or id_hits[0]
+    hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
+    if not hits:
+        err_console.print(f"[red]no note matching {escape(repr(note))}[/red]")
+        raise typer.Exit(code=1)
+    return hits[0]
+
+
 @app.command("discuss")
 def discuss(
     note: Annotated[str, typer.Argument(help="Note id, or a case-insensitive title substring.")],
@@ -411,14 +443,7 @@ def discuss(
     vault, cfg = _ensure_ready_or_wizard()
     runtime, _ = bootstrap_chat(vault, cfg)
     try:
-        meta = runtime.index.get_note_meta(note)
-        if meta is None:
-            rows = runtime.index.list_notes(limit=10_000, order="updated_at")
-            hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
-            if not hits:
-                err_console.print(f"[red]no note matching {note!r}[/red]")
-                raise typer.Exit(code=1)
-            meta = hits[0]
+        meta = _resolve_note_arg(runtime.index, note)
         path = runtime.vault.resolve_note_path_from_index(meta["path"])
         note_obj = runtime.vault.read_note(path)
         console.print(f"[dim]discussing: {escape(note_obj.title)}[/dim]")
@@ -512,14 +537,7 @@ def check_note_cmd(
     vault, cfg = _ensure_ready_or_wizard()
     runtime, _ = bootstrap_chat(vault, cfg)
     try:
-        meta = runtime.index.get_note_meta(note)
-        if meta is None:
-            rows = runtime.index.list_notes(limit=10_000, order="updated_at")
-            hits = [r for r in rows if note.lower() in (r.get("title") or "").lower()]
-            if not hits:
-                err_console.print(f"[red]no note matching {note!r}[/red]")
-                raise typer.Exit(code=1)
-            meta = hits[0]
+        meta = _resolve_note_arg(runtime.index, note)
         path = runtime.vault.resolve_note_path_from_index(meta["path"])
         note_obj = runtime.vault.read_note(path)
 
