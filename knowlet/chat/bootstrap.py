@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +129,8 @@ class BootstrapReport:
     reindex_changed: int = 0
     reindex_deleted: int = 0
     reindex_unchanged: int = 0
+    # Note files the rescan couldn't read (kept in the index as they were).
+    reindex_skipped: list[Path] = field(default_factory=list)
     embedding_dim_synced: bool = False
     user_profile_loaded: bool = False
 
@@ -163,7 +165,7 @@ def bootstrap_chat(
         report.embedding_dim_synced = True
 
     if rescan:
-        report.reindex_changed, report.reindex_deleted, report.reindex_unchanged = reindex_vault(
+        reindexed = reindex_vault(
             vault.root,
             vault.db_path,
             backend,
@@ -174,6 +176,12 @@ def bootstrap_chat(
             # backs the old bytes up first.
             vault=vault,
         )
+        report.reindex_changed = reindexed.changed
+        report.reindex_deleted = reindexed.deleted
+        report.reindex_unchanged = reindexed.unchanged
+        report.reindex_skipped = [path for path, _reason in reindexed.skipped]
+        for path, reason in reindexed.skipped:
+            logger.warning("reindex skipped unreadable note %s (%s)", path, reason)
 
     idx = Index(vault.db_path, backend)
     idx.connect()

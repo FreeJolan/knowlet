@@ -8,7 +8,7 @@ import sqlite3
 import struct
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -693,6 +693,18 @@ def _snippet(text: str, query: str, width: int = 160) -> str:
     return text[:width] + "…"
 
 
+@dataclass
+class ReindexResult:
+    """What ``reindex_vault`` did. ``skipped`` lists note files that exist
+    but could not be read (undecodable bytes, I/O errors) with the reason;
+    callers must surface them — such a note is otherwise invisible."""
+
+    changed: int
+    deleted: int
+    unchanged: int
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+
+
 def reindex_vault(
     vault_root: Path,
     state_db: Path,
@@ -702,7 +714,7 @@ def reindex_vault(
     note_paths: Iterable[Path],
     *,
     vault: Vault | None = None,
-) -> tuple[int, int, int]:
+) -> ReindexResult:
     """Bring the index in sync with the on-disk Notes.
 
     Notes are loaded through ``Vault.read_note`` so a file whose id had to
@@ -711,7 +723,9 @@ def reindex_vault(
     used to delete + re-embed such notes on every startup. Pass ``vault``
     to reuse a configured Vault (backups / audit log) for that write.
 
-    Returns (added_or_updated, deleted, unchanged).
+    A note that can't be read is reported in ``skipped`` and keeps the
+    index row it already had: the file is still there, so dropping the
+    row would make it vanish from ls / search / tree.
     """
     from knowlet.core.vault import Vault
 
@@ -721,12 +735,14 @@ def reindex_vault(
         idx.connect()
         idx.repair_vectors()
         seen: set[str] = set()
+        skipped: list[tuple[Path, str]] = []
         changed = 0
         unchanged = 0
         for path in note_paths:
             try:
                 note = reader.read_note(path)
-            except Exception:  # noqa: S112 — skip malformed notes; reindex is best-effort
+            except Exception as exc:
+                skipped.append((path, f"{type(exc).__name__}: {exc}"))
                 continue
             seen.add(note.id)
             before = idx.get_note_meta(note.id)
@@ -739,10 +755,23 @@ def reindex_vault(
             else:
                 unchanged += 1
 
+        unreadable = {path.resolve() for path, _reason in skipped}
         deleted = 0
         for note_id in idx.known_note_ids() - seen:
+            if unreadable and _indexed_path(idx, reader, note_id) in unreadable:
+                continue
             idx.delete_note(note_id)
             deleted += 1
     finally:
         idx.close()
-    return changed, deleted, unchanged
+    return ReindexResult(changed, deleted, unchanged, skipped)
+
+
+def _indexed_path(idx: Index, vault: Vault, note_id: str) -> Path | None:
+    meta = idx.get_note_meta(note_id)
+    if meta is None or not meta.get("path"):
+        return None
+    try:
+        return vault.resolve_note_path_from_index(meta["path"]).resolve()
+    except ValueError:
+        return None

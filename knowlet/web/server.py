@@ -1594,7 +1594,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     state.runtime.index.close()
                 index_mod.delete_index_db(vault.db_path)
             state.recover_from_bootstrap_error()
-            return {"changed": 0, "deleted": 0, "unchanged": 0, "recovered": True}
+            return {"changed": 0, "deleted": 0, "unchanged": 0, "skipped": [], "recovered": True}
         runtime = runtime_dep()
         v = runtime.vault
         cfg = runtime.config
@@ -1609,7 +1609,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             from knowlet.config import save_config as _save_cfg
 
             _save_cfg(v.root, cfg)
-        changed, deleted, unchanged = index_mod.reindex_vault(
+        result = index_mod.reindex_vault(
             v.root,
             v.db_path,
             backend,
@@ -1630,7 +1630,13 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         runtime.session.ctx.index = new_index
         if old_index is not new_index:
             old_index.close()
-        return {"changed": changed, "deleted": deleted, "unchanged": unchanged}
+        return {
+            "changed": result.changed,
+            "deleted": result.deleted,
+            "unchanged": result.unchanged,
+            # Note files that exist but couldn't be read (kept as indexed).
+            "skipped": [str(path) for path, _reason in result.skipped],
+        }
 
     @app.post("/api/system/doctor")
     def system_doctor(

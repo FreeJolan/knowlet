@@ -316,7 +316,7 @@ def reindex(
     if backend.dim != cfg.embedding.dim:
         cfg.embedding.dim = backend.dim
         save_config(vault.root, cfg)
-    changed, deleted, unchanged = reindex_vault(
+    result = reindex_vault(
         vault.root,
         vault.db_path,
         backend,
@@ -325,7 +325,17 @@ def reindex(
         note_paths=list(vault.iter_note_paths()),
         vault=vault,
     )
-    console.print(f"reindex done: {changed} updated, {deleted} removed, {unchanged} unchanged")
+    console.print(
+        f"reindex done: {result.changed} updated, {result.deleted} removed, "
+        f"{result.unchanged} unchanged"
+    )
+    if result.skipped:
+        # Exit non-zero: these notes are not (re)indexed and scripts
+        # running `knowlet reindex` must notice.
+        err_console.print(f"[red]{len(result.skipped)} note(s) could not be read:[/red]")
+        for path, reason in result.skipped:
+            err_console.print(f"  {escape(str(path))}: {escape(reason)}", soft_wrap=True)
+        raise typer.Exit(code=1)
 
 
 # ------------------------------------------------------------------ doctor

@@ -57,6 +57,10 @@ def run_chat(
 
     if report.pruned_conversations:
         console.print(f"[dim]archived {report.pruned_conversations} old conversation log(s)[/dim]")
+    for path in report.reindex_skipped:
+        err_console.print(
+            f"[yellow]could not read {escape(str(path))}; not reindexed[/yellow]", soft_wrap=True
+        )
 
     console.print(
         Panel.fit(
@@ -132,7 +136,7 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
     if name == "reindex":
         from knowlet.core.index import reindex_vault as _reindex
 
-        changed, deleted, unchanged = _reindex(
+        reindexed = _reindex(
             runtime.vault.root,
             runtime.vault.db_path,
             runtime.backend,
@@ -146,8 +150,13 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
         runtime.index.connect()
         runtime.ctx.index = runtime.index
         console.print(
-            f"[dim]reindex: {changed} updated, {deleted} removed, {unchanged} unchanged[/dim]"
+            f"[dim]reindex: {reindexed.changed} updated, {reindexed.deleted} removed, "
+            f"{reindexed.unchanged} unchanged[/dim]"
         )
+        for path, reason in reindexed.skipped:
+            err_console.print(
+                f"[red]could not read {escape(str(path))}: {escape(reason)}[/red]", soft_wrap=True
+            )
         return True, False
     if name == "doctor":
         results = run_doctor_checks(
