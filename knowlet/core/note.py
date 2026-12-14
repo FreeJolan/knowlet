@@ -374,14 +374,19 @@ class Note:
             note_id = _id_from_filename(path) if path else new_id()
             id_assigned = True
         extra_meta = {k: v for k, v in meta.items() if k not in _CANONICAL_FRONTMATTER_KEYS}
+        # Missing timestamps fall back to the file's, like the auto-fill
+        # path: "now" would differ on every read, and the editor's save
+        # compares updated_at against the copy it loaded (409 forever).
+        created_at = meta.get("created_at") or (_iso_from_path_ctime(path) if path else now_iso())
+        updated_at = meta.get("updated_at") or (_iso_from_path_mtime(path) if path else now_iso())
         return cls(
             id=note_id,
             title=str(meta.get("title") or fallback_title),
             body=body,
             tags=coerce_str_list(meta.get("tags")),
             aliases=coerce_str_list(meta.get("aliases")),
-            created_at=str(meta.get("created_at") or now_iso()),
-            updated_at=str(meta.get("updated_at") or now_iso()),
+            created_at=str(created_at),
+            updated_at=str(updated_at),
             source=_coerce_source(meta.get("source")),
             path=path,
             schema_version=schema_version,

@@ -1,12 +1,15 @@
 """Regression tests for the 2026-12 core note-parsing audit findings.
 
 Each test fails against the pre-fix code: BOM-prefixed files losing
-their frontmatter (CORE-1) and non-string YAML keys / list-shaped
-``source`` breaking every save (CORE-4).
+their frontmatter (CORE-1), non-string YAML keys / list-shaped
+``source`` breaking every save (CORE-4) and notes without
+``updated_at`` being unsavable from the editor (WEB-2).
 """
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -155,3 +158,43 @@ def test_unquoted_wikilink_source_is_a_string(tmp_path: Path) -> None:
 
     assert r.status_code == 200, r.text
     assert r.json()["source"] == "[[Some Paper]]"
+
+
+# ------------------------------------------------------------------
+# WEB-2 — a note with `id` but no `updated_at` must report a stable
+# updated_at so the editor's conflict check doesn't 409 every save.
+# ------------------------------------------------------------------
+
+
+def test_note_without_updated_at_reports_file_mtime(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    p.write_text(f"---\nid: {nid}\ntitle: t\n---\nbody\n", "utf-8")
+    os.utime(p, (1_600_000_000, 1_600_000_000))
+
+    assert v.read_note(p).updated_at == "2020-09-13T12:26:40Z"
+    assert Note.from_file(p).updated_at == "2020-09-13T12:26:40Z"
+
+
+def test_editor_can_save_note_without_updated_at(tmp_path: Path) -> None:
+    client, v, runtime = _app(tmp_path)
+    nid = new_id()
+    p = v.notes_dir / f"{nid}.md"
+    p.write_text(f"---\nid: {nid}\ntitle: Imported\n---\nbody\n", "utf-8")
+    runtime.index.upsert_note(v.read_note(p), chunk_size=400, chunk_overlap=40)
+
+    loaded = client.get(f"/api/notes/{nid}").json()
+    time.sleep(1.1)  # now_iso() has second resolution
+    r = client.put(
+        f"/api/notes/{nid}",
+        json={
+            "title": loaded["title"],
+            "tags": [],
+            "body": "typed",
+            "base_updated_at": loaded["updated_at"],
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    assert Note.from_file(p).body.strip() == "typed"
