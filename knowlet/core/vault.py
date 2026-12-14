@@ -12,7 +12,7 @@ from pathlib import Path
 from knowlet.config import VAULT_MARKER_DIR
 from knowlet.core.audit_log import AuditEvent, AuditEventStore
 from knowlet.core.backups import BackupStore
-from knowlet.core.note import Note, now_iso
+from knowlet.core.note import Note, frontmatter_with_assigned_id, now_iso
 from knowlet.core.vault_identity import ensure_vault_id
 
 NOTES_DIR = "notes"
@@ -399,6 +399,20 @@ class Vault:
         parallel callers converge on the same canonical version
         rather than each holding a stale freshly-minted ULID."""
         note = Note.from_file(path)
+        if note.frontmatter_status == "valid" and note.id_assigned:
+            # Usually an Obsidian note: add just the id so its comments,
+            # key order and timestamps survive (startup reindex does this
+            # for every such note). Falls through to a full rewrite when
+            # the frontmatter can't be spliced safely. ``newline=""``
+            # keeps CRLF files CRLF.
+            with path.open(encoding="utf-8", newline="") as f:
+                raw_text = f.read()
+            patched = frontmatter_with_assigned_id(raw_text, note)
+            if patched is not None:
+                self._backup_before_overwrite(note.id, path)
+                atomic_write_text(path, patched)
+                self._emit("note.updated", note.id, {"title": note.title}, actor="system")
+                return Note.from_file(path)
         if note.frontmatter_status == "auto_filled" or (
             note.frontmatter_status == "valid" and note.id_assigned
         ):
@@ -413,14 +427,17 @@ class Vault:
             # Valid frontmatter without ``id`` (Obsidian import) takes
             # the same path: otherwise every read — and every reindex —
             # mints a different ULID for the same file.
-            self.write_note(note)
+            #
+            # ``touch=False``: nothing was edited, so updated_at stays
+            # the file-derived one instead of jumping to "now".
+            self.write_note(note, touch=False)
             return Note.from_file(note.path or path)
         # Corrupted notes are returned as-is. The UI shows a warning
         # chip + auto-repair affordance; we don't auto-mutate the
         # user's content unprompted.
         return note
 
-    def write_note(self, note: Note, *, folder: str | None = None) -> Path:
+    def write_note(self, note: Note, *, folder: str | None = None, touch: bool = True) -> Path:
         """Atomically write a Note. Returns the final path.
 
         Resolution order for the destination folder (under `notes/`):
@@ -430,6 +447,9 @@ class Vault:
 
         Filename is always `<id>.md` — moving across folders preserves the
         ULID, so the index stays stable.
+
+        ``touch=False`` keeps ``note.updated_at`` as is, for bookkeeping
+        writes that don't change what the user wrote.
         """
         if folder is not None:
             parent = self._resolve_subpath(folder)
@@ -447,23 +467,12 @@ class Vault:
         is_create = not target.exists()
         # Backup the current bytes BEFORE the atomic rename overwrites
         # them. New writes (is_create) skip — there's no prior state
-        # to preserve. Per ADR-0018 §4 this is best-effort: BackupStore
-        # already swallows its own internal exceptions, but we ALSO
-        # wrap here so a misbehaving store impl (or a custom subclass)
-        # can never block the user's actual save.
-        if not is_create and self.backups is not None:
-            try:
-                self.backups.backup_before_overwrite("note", note.id, target)
-            except Exception:
-                import logging
-
-                logging.getLogger(__name__).warning(
-                    "backup_before_overwrite raised for note %s",
-                    note.id,
-                    exc_info=True,
-                )
+        # to preserve.
+        if not is_create:
+            self._backup_before_overwrite(note.id, target)
         note.path = target
-        note.updated_at = now_iso()
+        if touch:
+            note.updated_at = now_iso()
         atomic_write_text(target, note.to_markdown())
         # Emit AFTER the atomic rename so a failed write doesn't
         # leave a phantom event. Folder is recorded so log readers
@@ -477,6 +486,24 @@ class Vault:
             },
         )
         return target
+
+    def _backup_before_overwrite(self, note_id: str, target: Path) -> None:
+        """Copy ``target``'s current bytes into the backup store. Per
+        ADR-0018 §4 this is best-effort: BackupStore already swallows its
+        own internal exceptions, but we ALSO wrap here so a misbehaving
+        store impl (or a custom subclass) can never block the write."""
+        if self.backups is None:
+            return
+        try:
+            self.backups.backup_before_overwrite("note", note_id, target)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "backup_before_overwrite raised for note %s",
+                note_id,
+                exc_info=True,
+            )
 
     # ----------------------------------------------------- folder ops (Phase 1 A)
 

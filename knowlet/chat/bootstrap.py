@@ -170,6 +170,9 @@ def bootstrap_chat(
             chunk_size=cfg.retrieval.chunk_size,
             chunk_overlap=cfg.retrieval.chunk_overlap,
             note_paths=list(vault.iter_note_paths()),
+            # Reindex persists ids it assigns; the configured vault
+            # backs the old bytes up first.
+            vault=vault,
         )
 
     idx = Index(vault.db_path, backend)

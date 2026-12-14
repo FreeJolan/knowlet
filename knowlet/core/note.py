@@ -538,6 +538,45 @@ def _classify_frontmatter(
     return ("auto_filled", {}, raw_text, None)
 
 
+def frontmatter_with_assigned_id(raw_text: str, note: Note) -> str | None:
+    """``raw_text`` with ``note.id`` added as a new key at the end of its
+    frontmatter block, plus ``created_at`` / ``updated_at`` when the file
+    has neither key. Everything else — comments, key order, quoting, the
+    body — stays as written.
+
+    The timestamps are pinned because ``note`` derived them from the
+    file's own times, which the rewrite is about to move.
+
+    Returns None when a splice isn't safe (no valid block, or a key that
+    exists but is empty, e.g. ``id:``); callers then rewrite the whole
+    frontmatter instead."""
+    text = raw_text.removeprefix(_BOM)
+    status, meta, body, _ = _classify_frontmatter(text)
+    if status != "valid" or "id" in meta:
+        return None
+    fields: dict[str, str] = {"id": note.id}
+    for key, value in (("created_at", note.created_at), ("updated_at", note.updated_at)):
+        if key in meta:
+            if not meta[key]:
+                return None
+        else:
+            fields[key] = value
+    lines = text.split("\n")
+    open_idx = next(i for i, line in enumerate(lines) if line.strip())
+    close_idx = next(j for j in range(open_idx + 1, len(lines)) if lines[j].strip() == "---")
+    eol = "\r" if lines[open_idx].endswith("\r") else ""
+    dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    added = [line + eol for line in dumped.splitlines()]
+    patched = "\n".join(lines[:close_idx] + added + lines[close_idx:])
+    # Trust the splice only if it parses to exactly the old mapping plus
+    # the new keys (a trailing block scalar or a flow-style mapping could
+    # otherwise swallow or break the added lines).
+    new_status, new_meta, new_body, _ = _classify_frontmatter(patched)
+    if new_status != "valid" or new_meta != {**meta, **fields} or new_body != body:
+        return None
+    return patched
+
+
 def coerce_str_list(raw: Any) -> list[str]:
     """Normalize a frontmatter list field (``tags`` / ``aliases``) to
     ``list[str]``. YAML allows a scalar (``tags: physics``); ``list()``
