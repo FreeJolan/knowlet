@@ -70,6 +70,7 @@ import {
 } from "@/components/ui/resizable";
 import { listQuickActions, runQuickAction } from "@/api/client";
 import { QK } from "@/lib/queryClient";
+import { hasShortcutModifier } from "@/lib/shortcuts";
 import { useTabs } from "@/hooks/useTabs";
 
 /**
@@ -642,8 +643,9 @@ export function AppShell() {
     // Cmd+Shift+G → toggle graph focus mode.
     // Cmd+Shift+F → toggle global search focus mode.
     const onKey = (e: KeyboardEvent) => {
+      const mod = hasShortcutModifier(e);
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         e.shiftKey &&
         (e.key === "g" || e.key === "G")
       ) {
@@ -651,7 +653,7 @@ export function AppShell() {
         setGraphFocusOpen((v) => !v);
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         e.shiftKey &&
         (e.key === "f" || e.key === "F")
       ) {
@@ -662,7 +664,7 @@ export function AppShell() {
       // daily note in a new tab. Idempotent: pressing again on the
       // same day re-activates the existing tab.
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         e.shiftKey &&
         (e.key === "d" || e.key === "D")
       ) {
@@ -670,11 +672,13 @@ export function AppShell() {
         void openTodayDaily();
       }
       // Phase 2 D Slice 2 — Cmd+N opens the New-doc dialog. Seed folder
-      // = current active note's folder (or root if none).
+      // = current active note's folder (or root if none). Skipped when
+      // the focused widget already used the key (defaultPrevented).
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         !e.shiftKey &&
         !e.altKey &&
+        !e.defaultPrevented &&
         (e.key === "n" || e.key === "N")
       ) {
         e.preventDefault();
@@ -685,7 +689,7 @@ export function AppShell() {
       // combinations would conflict (Shift / Alt held — those are
       // for power-user shortcuts that may bind 1/2/3 themselves).
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         !e.shiftKey &&
         !e.altKey &&
         (e.key === "1" || e.key === "2" || e.key === "3")
@@ -697,7 +701,7 @@ export function AppShell() {
       // Phase 2 D Slice 2c.2-B' — Cmd+Shift+A opens the quick-actions
       // manager. Pairs with the header ⚡ icon below.
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         e.shiftKey &&
         (e.key === "a" || e.key === "A")
       ) {
@@ -707,7 +711,7 @@ export function AppShell() {
       // Phase 3 Stage 4 P1 — Cmd+J toggles the note-anchored
       // discussion pane (Cursor-style "chat about this note").
       if (
-        (e.metaKey || e.ctrlKey) &&
+        mod &&
         !e.shiftKey &&
         !e.altKey &&
         (e.key === "j" || e.key === "J")

@@ -8,6 +8,7 @@ import {
 } from "@/components/DesktopVaultLauncher";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { queryClient } from "@/lib/queryClient";
+import { hasShortcutModifier } from "@/lib/shortcuts";
 
 function isTextEditingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -35,9 +36,10 @@ export default function App() {
   useEffect(() => {
     if (desktopLauncher) return;
     const onKey = (e: KeyboardEvent) => {
-      const meta = e.metaKey || e.ctrlKey;
+      const meta = hasShortcutModifier(e);
       const key = e.key.toLowerCase();
-      if (meta && key === "p") {
+      // defaultPrevented: the focused widget already used the key.
+      if (meta && key === "p" && !e.defaultPrevented) {
         e.preventDefault();
         window.dispatchEvent(
           new CustomEvent<{ mode: "files" | "commands" }>(

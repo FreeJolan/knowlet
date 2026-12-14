@@ -8,6 +8,7 @@
  *            `_templates`
  *   - FE1-8  adding the first tag / alias keeps the input open
  *   - FE1-9  `/` template insert fills {{date}} with the local date
+ *   - FE1-10 on macOS Ctrl+N / Ctrl+P stay editor line navigation
  */
 
 import {
@@ -424,6 +425,55 @@ try {
         p,
       );
       assert(text.includes("date=2026-12-15"), `local date inserted — got ${JSON.stringify(text)}`);
+      assert(errors.length === 0, `console clean — ${JSON.stringify(errors)}`);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  // ---------------- FE1-10 ----------------
+  await runTest("FE1-10 on macOS Ctrl+N / Ctrl+P stay editor line navigation", async () => {
+    const { ctx, p, errors } = await extraPage({}, () => {
+      Object.defineProperty(Navigator.prototype, "platform", {
+        get: () => "MacIntel",
+        configurable: true,
+      });
+    });
+    try {
+      await p.goto(baseURL, { waitUntil: "networkidle" });
+      await openNote("emacs-keys", p);
+      await p.locator('[data-testid="markdown-editor"] .cm-line').first().click();
+      await p.keyboard.press("Home");
+      await p.keyboard.press("Control+n");
+      await sleep(300);
+      assert(
+        (await p.locator('[data-testid="new-document-dialog"]').count()) === 0,
+        "Ctrl+N did not open the New Document dialog",
+      );
+      await p.keyboard.type("X");
+      await p.keyboard.press("Control+p");
+      await sleep(300);
+      assert(
+        !(await p.locator('[data-testid="palette-input"]').isVisible().catch(() => false)),
+        "Ctrl+P did not open the palette",
+      );
+      await p.keyboard.type("Y");
+      const lines = await p
+        .locator('[data-testid="markdown-editor"] .cm-line')
+        .evaluateAll((els) => els.map((e) => e.textContent));
+      assert(
+        // Ctrl+P keeps the pixel column, so Y lands a glyph or two in.
+        /^l\w*Y/.test(lines[0]) && lines[1] === "Xline two",
+        `Ctrl+N / Ctrl+P moved the caret by a line — got ${JSON.stringify(lines)}`,
+      );
+      // ⌘N is still the New Document shortcut.
+      await p.keyboard.down("Meta");
+      await p.keyboard.press("n");
+      await p.keyboard.up("Meta");
+      await p
+        .locator('[data-testid="new-document-dialog"]')
+        .waitFor({ state: "visible", timeout: 2000 });
+      await p.keyboard.press("Escape");
       assert(errors.length === 0, `console clean — ${JSON.stringify(errors)}`);
     } finally {
       await ctx.close();
