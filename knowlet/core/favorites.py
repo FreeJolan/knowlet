@@ -10,9 +10,10 @@ Stored in ``<vault>/.knowlet/favorites.json``. By design:
   vault, so Drive sync carries them across devices. Ephemeral tab/window
   state remains localStorage-only.
 - **Self-pruning on read** — entries pointing at notes the caller
-  reports as "no longer exists" get silently removed and written back.
+  confirms no longer exist get silently removed and written back.
   That keeps the file from accumulating dangling rows after deletes /
-  trashes without forcing the caller to track delete events.
+  trashes without forcing the caller to track delete events. Merely
+  being absent from the index is not enough (see ``list``).
 
 Atomic writes via tmp + ``Path.replace`` so a partial write can't
 corrupt the file. The store doesn't need an in-memory cache — favorites
@@ -22,7 +23,7 @@ read/write traffic is tiny (handful of entries, ~1 op per user gesture).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
@@ -76,23 +77,34 @@ class FavoritesStore:
 
     # --------------------------------------------------- public API
 
-    def list(self, *, existing_ids: Iterable[str] | None = None) -> list[str]:
+    def list(
+        self,
+        *,
+        existing_ids: Iterable[str] | None = None,
+        note_exists: Callable[[str], bool] | None = None,
+    ) -> list[str]:
         """Return current favorites in display order.
 
-        ``existing_ids`` is the set of note ids the caller considers
-        "alive" (typically ``runtime.index.list_notes()`` ids).
-        Entries not in that set are pruned + the file is rewritten.
-        Pass ``None`` to skip pruning (useful when the index isn't
-        available, e.g. during a doctor run or test).
+        ``existing_ids`` is the set of note ids the caller can show
+        (typically the index's ids); others are left out of the result.
+        They are only removed from disk when ``note_exists`` reports the
+        note is really gone: an index can lack a live note for a while
+        (a rebuild running from the CLI), and pruning against it lost
+        the favorite for good — and synced that loss to other devices.
+        Pass ``existing_ids=None`` to get the raw list.
         """
         raw = self._read_raw()
         if existing_ids is None:
             return raw
         alive = set(existing_ids)
-        pruned = [i for i in raw if i in alive]
-        if len(pruned) != len(raw):
-            self._write(pruned)
-        return pruned
+        missing = [i for i in raw if i not in alive]
+        if not missing:
+            return raw
+        if note_exists is not None:
+            gone = {i for i in missing if not note_exists(i)}
+            if gone:
+                self._write([i for i in raw if i not in gone])
+        return [i for i in raw if i in alive]
 
     def add(self, note_id: str) -> FavoriteIds:
         """Add note_id to the end of the list if not already present.

@@ -60,14 +60,15 @@ def test_contains_reflects_current_state(tmp_path: Path) -> None:
 
 def test_prune_drops_dead_ids_and_rewrites(tmp_path: Path) -> None:
     """When the caller passes existing_ids that doesn't include a
-    stored favorite, the store drops it AND rewrites the file."""
+    stored favorite and confirms the note is gone, the store drops it
+    AND rewrites the file."""
     store = FavoritesStore(vault_root=tmp_path)
     store.add("alive-1")
     store.add("dead-1")
     store.add("alive-2")
     store.add("dead-2")
 
-    result = store.list(existing_ids={"alive-1", "alive-2"})
+    result = store.list(existing_ids={"alive-1", "alive-2"}, note_exists=lambda _nid: False)
     assert result == ["alive-1", "alive-2"]
     # File was rewritten — re-reading without pruning sees the
     # pruned state.
@@ -101,3 +102,21 @@ def test_atomic_write_via_tmp(tmp_path: Path) -> None:
     # tmp file should not linger after write
     tmp_path_with_suffix = store.path.with_suffix(store.path.suffix + ".tmp")
     assert not tmp_path_with_suffix.exists()
+
+
+def test_ids_missing_from_existing_ids_are_hidden_but_kept_unless_gone(
+    tmp_path: Path,
+) -> None:
+    """CORE-8: an id the caller's index doesn't know is only removed
+    from disk once ``note_exists`` confirms the note is really gone."""
+    store = FavoritesStore(vault_root=tmp_path)
+    for nid in ("alive", "unindexed", "gone"):
+        store.add(nid)
+
+    result = store.list(existing_ids={"alive"}, note_exists=lambda nid: nid == "unindexed")
+
+    assert result == ["alive"]
+    assert store.list() == ["alive", "unindexed"]
+    # Without a way to confirm, nothing is pruned.
+    assert store.list(existing_ids=set()) == []
+    assert store.list() == ["alive", "unindexed"]

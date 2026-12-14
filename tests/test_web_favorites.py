@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from knowlet.config import KnowletConfig, save_config
+from knowlet.core.favorites import FavoritesStore
 from knowlet.core.note import Note, new_id
 from knowlet.core.vault import Vault
 from knowlet.web.server import create_app
@@ -110,3 +111,26 @@ def test_add_preserves_order(tmp_path: Path) -> None:
         client.post(f"/api/favorites/{n.id}")
     favs = client.get("/api/favorites").json()["favorites"]
     assert [f["id"] for f in favs] == [b.id, a.id, c.id]
+
+
+def test_listing_keeps_favorites_whose_note_is_only_missing_from_the_index(
+    tmp_path: Path,
+) -> None:
+    """CORE-8: while the index lacks a note (e.g. `knowlet reindex
+    --rebuild` running from the CLI) its favorite must not be pruned
+    for good; it comes back once the note is indexed again."""
+    v, cfg = _ready_vault(tmp_path)
+    app = create_app(v, cfg)
+    client = TestClient(app)
+    runtime = app.state.web_state.runtime_or_init()
+    n = _seed_note(v, "alpha")
+    client.post("/api/system/reindex")
+    client.post(f"/api/favorites/{n.id}")
+    runtime.index.delete_note(n.id)
+
+    favs = client.get("/api/favorites").json()["favorites"]
+
+    assert favs == []
+    assert FavoritesStore(vault_root=v.root).list() == [n.id], "favorite was pruned for good"
+    client.post("/api/system/reindex")
+    assert [f["id"] for f in client.get("/api/favorites").json()["favorites"]] == [n.id]

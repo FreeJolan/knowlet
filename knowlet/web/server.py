@@ -7275,13 +7275,17 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
     def _list_favorites_enriched(
         runtime: ChatRuntime,
     ) -> list[dict[str, Any]]:
-        """Return favorites with title metadata. Prunes ids that no
-        longer point at a real note (silent self-cleanup)."""
+        """Return favorites with title metadata. Ids the index doesn't
+        know are hidden; they are pruned only once no live note file
+        carries them (the index may just be rebuilding)."""
         from knowlet.core.favorites import FavoritesStore
 
         store = FavoritesStore(vault_root=vault.root)
         existing = {n["id"] for n in runtime.index.list_notes()}
-        valid_ids = store.list(existing_ids=existing)
+        valid_ids = store.list(
+            existing_ids=existing,
+            note_exists=lambda nid: runtime.vault.find_note_path_by_id(nid) is not None,
+        )
         out: list[dict[str, Any]] = []
         for nid in valid_ids:
             meta = runtime.index.get_note_meta(nid)

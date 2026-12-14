@@ -287,14 +287,22 @@ class Vault:
         files under `notes/`; it never follows an index path outside the
         vault and it skips `.trash/`.
         """
+        from knowlet.core.backlinks import note_links
+
         needle = note_id.strip()
         if not needle:
             return None
-        for path in self.iter_note_paths():
+        # Filenames first: knowlet names files ``<id>.md``, so this
+        # usually answers without parsing anything. The parse pass reuses
+        # the link cache, so repeated misses (favorites checking a
+        # deleted note) don't re-read the vault.
+        paths = list(self.iter_note_paths())
+        for path in paths:
             if path.stem == needle:
                 return path
+        for path in paths:
             try:
-                note = Note.from_file(path)
+                note = note_links(path)
             except Exception:
                 import logging
 
