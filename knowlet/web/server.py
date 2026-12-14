@@ -3973,7 +3973,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     yield f"data: {json.dumps(event_to_dict(ReplyChunkEvent(text=text)), ensure_ascii=False)}\n\n"
                     yield f"data: {json.dumps(event_to_dict(TurnDoneEvent(final_text=text)), ensure_ascii=False)}\n\n"
                     return
-                if wants_current_note_edit_proposal(req.text):
+                # A pending diff is never replaced without the model's judgement.
+                if req.pending_edit is None and wants_current_note_edit_proposal(req.text):
                     call_id = "direct_propose_current_note_edit"
                     instruction = req.text
                     if req.history:
@@ -4192,7 +4193,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 return "reject_all_draft_diff", {}
             if wants_commit_note_draft(req.text):
                 return "commit_note_draft", {}
-            if wants_current_draft_edit_proposal(req.text):
+            # A pending diff is never replaced without the model's judgement.
+            if draft.pending_diff_body is None and wants_current_draft_edit_proposal(req.text):
                 instruction = req.text
                 if req.history:
                     prior = "\n".join(f"{m.role}: {m.content}" for m in req.history[-6:])

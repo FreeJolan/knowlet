@@ -114,6 +114,7 @@ _NEGATION_MARKERS = (
 )
 
 _CLAUSE_BREAKS = ",\uff0c;\uff1b\u3002.!\uff01\u3001\n"
+_CLAUSE_SPLIT = re.compile(f"[{re.escape(_CLAUSE_BREAKS)}]")
 _TRAILING = " \t,\uff0c.\u3002!\uff01~\uff5e;\uff1b:\uff1a\u3001吧了啊呀哦啦嘛"
 _MAX_TAIL_CHARS = 24
 
@@ -177,14 +178,39 @@ def _is_single_short_clause(tail: str) -> bool:
     return not any(ch in _CLAUSE_BREAKS for ch in rest)
 
 
-def is_leading_command(text: str, phrases: Iterable[str]) -> bool:
-    """True when ``text`` is an imperative that opens with one of
-    ``phrases`` (lower-case), per the module rules above."""
+def leading_command_tail(text: str, phrases: Iterable[str]) -> str | None:
+    """What follows the command phrase when ``text`` is an imperative that
+    opens with one of ``phrases`` (lower-case), per the module rules above;
+    trailing particles / punctuation stripped. None when it is not one."""
     t = normalize(text)
     if not t or is_question(t) or has_negation(t):
-        return False
+        return None
     body = _strip_lead_ins(t)
     for phrase in sorted(phrases, key=len, reverse=True):
         if _starts_with_token(body, phrase):
-            return _is_single_short_clause(body[len(phrase) :])
+            tail = body[len(phrase) :]
+            if not _is_single_short_clause(tail):
+                return None
+            return tail.rstrip(_TRAILING).strip()
+    return None
+
+
+def is_leading_command(text: str, phrases: Iterable[str]) -> bool:
+    """True when ``text`` is an imperative that opens with one of
+    ``phrases`` (lower-case), per the module rules above."""
+    return leading_command_tail(text, phrases) is not None
+
+
+def has_request_clause(text: str, markers: Iterable[str]) -> bool:
+    """Looser check for routes whose result the user still reviews (an edit
+    proposal shown as a diff), not for direct writes: some clause names one
+    of ``markers`` without a negation, and the message is not a question.
+    ASCII markers match whole words only ("diff" is not "difference")."""
+    t = normalize(text)
+    if not t or is_question(t):
+        return False
+    patterns = [_marker_pattern(m) for m in markers]
+    for clause in _CLAUSE_SPLIT.split(t):
+        if any(p.search(clause) for p in patterns) and not has_negation(clause):
+            return True
     return False
