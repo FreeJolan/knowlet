@@ -31,9 +31,11 @@ const MENU_OPEN_RECENT_VAULT_EMPTY: &str = "open-recent-vault-empty";
 /// Followed by the vault's absolute path, so a click opens exactly the entry
 /// it was built for even if the recent list changed since.
 const MENU_OPEN_RECENT_VAULT_PREFIX: &str = "open-recent-vault:";
+const MENU_DIGEST: &str = "digest";
 const MENU_OPEN_DIGEST: &str = "open-digest";
 const MENU_PULL_DIGEST: &str = "pull-digest";
 const MENU_DIGEST_STATUS: &str = "digest-status";
+const DIGEST_STATUS_IDLE: &str = "idle";
 const EVENT_OPEN_DIGEST: &str = "knowlet-open-digest";
 const EVENT_PULL_DIGEST: &str = "knowlet-pull-digest";
 const EVENT_VAULT_SWITCH_START: &str = "knowlet-vault-switch-start";
@@ -52,6 +54,9 @@ struct DesktopState {
     // two backends never start for the same vault. Lock order: this before
     // `backend`, and never held by main-thread code.
     vault_switch: Mutex<()>,
+    // Last status the main window reported; the page only reports changes,
+    // so a rebuilt menu must not fall back to "Idle".
+    digest_status: Mutex<String>,
 }
 
 enum StartupWindow<B> {
@@ -130,8 +135,17 @@ fn desktop_status(state: tauri::State<'_, DesktopState>) -> Result<DesktopStatus
 }
 
 #[tauri::command]
-fn desktop_set_digest_status(app: tauri::AppHandle, status: String) -> Result<(), String> {
-    update_digest_menu_status(&app, &status)
+fn desktop_set_digest_status(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+    status: String,
+) -> Result<(), String> {
+    update_digest_menu_status(&app, &status)?;
+    *state
+        .digest_status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = status;
+    Ok(())
 }
 
 #[tauri::command]
@@ -405,6 +419,7 @@ pub fn run() {
         .manage(DesktopState {
             backend: Mutex::new(None),
             vault_switch: Mutex::new(()),
+            digest_status: Mutex::new(DIGEST_STATUS_IDLE.to_string()),
         })
         .invoke_handler(tauri::generate_handler![
             desktop_status,
@@ -657,15 +672,16 @@ fn should_show_main_window_on_reopen(has_visible_windows: bool) -> bool {
 fn build_initial_desktop_menu<R: tauri::Runtime>(
     handle: &tauri::AppHandle<R>,
 ) -> tauri::Result<Menu<R>> {
-    build_desktop_menu(handle, &[])
+    build_desktop_menu(handle, &[], DIGEST_STATUS_IDLE)
 }
 
 fn build_desktop_menu<R: tauri::Runtime>(
     handle: &tauri::AppHandle<R>,
     recent_vaults: &[PathBuf],
+    digest_status: &str,
 ) -> tauri::Result<Menu<R>> {
     let vault_menu = build_vault_menu(handle, recent_vaults)?;
-    let digest_menu = build_digest_menu(handle)?;
+    let digest_menu = build_digest_menu(handle, digest_status)?;
     let menu = Menu::default(handle)?;
     menu.insert(&vault_menu, 1)?;
     menu.insert(&digest_menu, 2)?;
@@ -742,11 +758,14 @@ fn build_recent_vault_menu<R: tauri::Runtime>(
     Ok(recent_menu)
 }
 
-fn build_digest_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> tauri::Result<Submenu<R>> {
+fn build_digest_menu<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+    status: &str,
+) -> tauri::Result<Submenu<R>> {
     let digest_status = MenuItem::with_id(
         handle,
         MENU_DIGEST_STATUS,
-        digest_status_menu_label("idle"),
+        digest_status_menu_label(status),
         false,
         None::<&str>,
     )?;
@@ -761,7 +780,7 @@ fn build_digest_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) -> tauri::
     )?;
     Submenu::with_id_and_items(
         handle,
-        "digest",
+        MENU_DIGEST,
         "Digest",
         true,
         &[&digest_status, &open_digest, &pull_digest],
@@ -772,7 +791,13 @@ fn refresh_desktop_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let vaults = recent_vaults_path(app)
         .map(|path| load_valid_recent_vaults(&path))
         .unwrap_or_default();
-    let menu = build_desktop_menu(app, &vaults)
+    let digest_status = app
+        .state::<DesktopState>()
+        .digest_status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let menu = build_desktop_menu(app, &vaults, &digest_status)
         .map_err(|err| format!("failed to rebuild desktop menu: {err}"))?;
     app.set_menu(menu)
         .map(|_| ())
@@ -1191,14 +1216,15 @@ fn emit_to_main_window(app: &tauri::AppHandle, event: &str) {
 }
 
 fn update_digest_menu_status(app: &tauri::AppHandle, status: &str) -> Result<(), String> {
-    let Some(menu) = app.menu() else {
-        return Ok(());
-    };
-    let Some(item) = menu.get(MENU_DIGEST_STATUS) else {
-        return Ok(());
-    };
+    // Menu::get only searches top-level entries; the status item sits inside
+    // the Digest submenu.
+    let item = app
+        .menu()
+        .and_then(|menu| menu.get(MENU_DIGEST))
+        .and_then(|digest| digest.as_submenu()?.get(MENU_DIGEST_STATUS))
+        .ok_or_else(|| "Digest menu status item is missing".to_string())?;
     let Some(item) = item.as_menuitem() else {
-        return Ok(());
+        return Err("Digest menu status entry is not a menu item".to_string());
     };
     item.set_text(digest_status_menu_label(status))
         .map_err(|err| format!("failed to update Digest menu status: {err}"))?;
@@ -1253,6 +1279,150 @@ mod tests {
         let has_window = |label: &str| windows.iter().any(|value| value.as_str() == Some(label));
         assert!(has_window(super::WINDOW_MAIN));
         assert!(has_window(super::WINDOW_VAULT_LAUNCHER));
+    }
+
+    fn desktop_capabilities() -> Vec<serde_json::Value> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut capabilities = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| {
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                    .unwrap_or_else(|err| panic!("{} is not valid JSON: {err}", path.display()))
+            })
+            .collect::<Vec<serde_json::Value>>();
+        capabilities.sort_by_key(|capability| capability["identifier"].to_string());
+        capabilities
+    }
+
+    fn json_strings(value: &serde_json::Value) -> Vec<&str> {
+        value
+            .as_array()
+            .map(|items| items.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// `desktop_*` command names a frontend source file passes to invoke().
+    fn invoked_desktop_commands(source: &str) -> Vec<String> {
+        let mut commands = source
+            .split("\"desktop_")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"'))
+            .filter(|(name, _)| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .map(|(name, _)| format!("desktop_{name}"))
+            .collect::<Vec<_>>();
+        commands.sort();
+        commands.dedup();
+        commands
+    }
+
+    /// Whether some capability lets `window` call `command` from `origin`
+    /// (`None` = the app's own local pages, `Some(url)` = a remote pattern).
+    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
+        let permission = format!("allow-{}", command.replace('_', "-"));
+        desktop_capabilities().iter().any(|capability| {
+            let origin_allowed = match origin {
+                None => capability["local"].as_bool().unwrap_or(true),
+                Some(url) => json_strings(&capability["remote"]["urls"]).contains(&url),
+            };
+            origin_allowed
+                && json_strings(&capability["windows"]).contains(&window)
+                && json_strings(&capability["permissions"]).contains(&permission.as_str())
+        })
+    }
+
+    #[test]
+    fn desktop_capabilities_grant_every_command_the_frontend_invokes() {
+        // Tauri rejects app commands from the backend-served (remote) page
+        // unless a capability grants them, and once the app declares a
+        // manifest it checks the launcher's local page too. A rejected
+        // invoke is swallowed by the callers, so nothing else would notice.
+        let main_window =
+            invoked_desktop_commands(include_str!("../../src/components/AppShell/AppShell.tsx"));
+        let launcher = invoked_desktop_commands(include_str!(
+            "../../src/components/DesktopVaultLauncher.tsx"
+        ));
+        assert!(main_window.contains(&"desktop_set_digest_status".to_string()));
+        assert!(launcher.contains(&"desktop_open_vault".to_string()));
+
+        for command in &main_window {
+            for origin in ["http://127.0.0.1:*", "http://localhost:*"] {
+                assert!(
+                    command_allowed(command, super::WINDOW_MAIN, Some(origin)),
+                    "main window ({origin}) cannot call {command}"
+                );
+            }
+        }
+        for command in &launcher {
+            assert!(
+                command_allowed(command, super::WINDOW_VAULT_LAUNCHER, None),
+                "vault launcher cannot call {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn backend_served_pages_cannot_manage_vaults() {
+        // The main window shows whatever the loopback backend serves; only
+        // the bundled launcher page may switch, create, restore or delete.
+        for capability in desktop_capabilities() {
+            if json_strings(&capability["remote"]["urls"]).is_empty() {
+                continue;
+            }
+            let permissions = json_strings(&capability["permissions"]);
+            for command in [
+                "desktop_open_vault",
+                "desktop_create_vault",
+                "desktop_delete_vault",
+                "desktop_restore_remote_vault",
+                "desktop_drive_connect",
+            ] {
+                let permission = format!("allow-{}", command.replace('_', "-"));
+                assert!(
+                    !permissions.contains(&permission.as_str()),
+                    "{} grants {permission} to remote pages",
+                    capability["identifier"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn app_manifest_declares_every_registered_command() {
+        // Permissions only exist for commands listed in build.rs, and a
+        // capability naming a missing permission fails the build.
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("lib.rs registers its commands with generate_handler!");
+        let build_script = include_str!("../build.rs");
+        for command in handler.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            assert!(
+                build_script.contains(&format!("\"{command}\"")),
+                "build.rs app manifest is missing {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn digest_status_is_updated_inside_the_digest_submenu() {
+        // Menu::get only searches top-level entries; the status item lives
+        // in the Digest submenu, so a top-level lookup silently found nothing.
+        let source = include_str!("lib.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("lib.rs has non-test code");
+        let update = source
+            .split("fn update_digest_menu_status")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn ").next())
+            .expect("lib.rs updates the Digest status item");
+
+        assert!(update.contains(".get(MENU_DIGEST)"), "{update}");
+        assert!(update.contains(".get(MENU_DIGEST_STATUS)"), "{update}");
     }
 
     #[test]

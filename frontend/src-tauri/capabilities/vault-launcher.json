@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "vault-launcher",
+  "description": "Vault management for the bundled launcher page only. No remote URLs: pages served by the backend must not switch, create, restore or delete vaults.",
+  "windows": ["vault-launcher"],
+  "permissions": [
+    "allow-desktop-recent-vaults",
+    "allow-desktop-choose-vault-parent",
+    "allow-desktop-pick-existing-vault",
+    "allow-desktop-preview-new-vault",
+    "allow-desktop-create-vault",
+    "allow-desktop-open-vault",
+    "allow-desktop-delete-vault",
+    "allow-desktop-drive-account-status",
+    "allow-desktop-drive-connect",
+    "allow-desktop-remote-vaults",
+    "allow-desktop-restore-remote-vault"
+  ]
+}

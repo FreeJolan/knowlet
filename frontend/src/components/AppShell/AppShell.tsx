@@ -228,9 +228,13 @@ export function AppShell() {
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
+    // A menu-label update is not worth interrupting the user, but a rejected
+    // call (e.g. a missing capability) must leave a trace.
     void invoke("desktop_set_digest_status", {
       status: digestPullState,
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      console.error("desktop_set_digest_status failed", err);
+    });
   }, [digestPullState]);
 
   useEffect(() => {
