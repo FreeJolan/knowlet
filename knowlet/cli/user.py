@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typer
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 
 from knowlet.cli._common import console, err_console, resolve_vault_or_die
@@ -24,7 +25,7 @@ def user_show() -> None:
     if profile is None:
         console.print("[dim]no profile yet — `knowlet user edit` to create one.[/dim]")
         return
-    console.print(Panel(Markdown(profile.body), title=str(vault.profile_path)))
+    console.print(Panel(Markdown(profile.body), title=escape(str(vault.profile_path))))
     console.print(f"[dim]updated_at: {profile.updated_at}[/dim]")
 
 
@@ -37,9 +38,11 @@ def user_edit() -> None:
     try:
         profile = edit_profile_in_editor(vault.profile_path)
     except FileNotFoundError as exc:
-        err_console.print(f"[red]editor not found:[/red] {exc} — set $EDITOR to a working editor.")
+        err_console.print(
+            f"[red]editor not found:[/red] {escape(str(exc))} — set $EDITOR to a working editor."
+        )
         raise typer.Exit(code=2) from exc
     except Exception as exc:
-        err_console.print(f"[red]editor failed:[/red] {exc}")
+        err_console.print(f"[red]editor failed:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
-    console.print(f"[green]profile saved[/green] → {profile.path}")
+    console.print(f"[green]profile saved[/green] → {escape(str(profile.path))}")

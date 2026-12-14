@@ -185,8 +185,8 @@ def web(
 
     console.print(
         Panel.fit(
-            f"knowlet web · http://{host}:{port}\n"
-            f"vault={vault.root.name}  model={cfg.llm.model}\n"
+            f"knowlet web · http://{escape(host)}:{port}\n"
+            f"vault={escape(vault.root.name)}  model={escape(cfg.llm.model)}\n"
             f"Ctrl-C to stop.",
             title=f"knowlet {__version__}",
         )
@@ -303,7 +303,7 @@ def reindex(
     cfg = load_config_or_default(vault)
     if rebuild and vault.db_path.exists():
         delete_index_db(vault.db_path)
-        console.print(f"[dim]dropped {vault.db_path}[/dim]")
+        console.print(f"[dim]dropped {escape(str(vault.db_path))}[/dim]")
     backend = make_backend(cfg.embedding.backend, cfg.embedding.model, cfg.embedding.dim)
     if backend.dim != cfg.embedding.dim:
         cfg.embedding.dim = backend.dim
@@ -421,7 +421,7 @@ def discuss(
             meta = hits[0]
         path = runtime.vault.resolve_note_path_from_index(meta["path"])
         note_obj = runtime.vault.read_note(path)
-        console.print(f"[dim]discussing: {note_obj.title}[/dim]")
+        console.print(f"[dim]discussing: {escape(note_obj.title)}[/dim]")
 
         history: list[dict[str, str]] = []
 
@@ -444,20 +444,21 @@ def discuss(
                     print(ev.text, end="", flush=True)
                 elif isinstance(ev, ToolCallEvent):
                     args_preview = json.dumps(ev.arguments, ensure_ascii=False)[:120]
-                    console.print(f"[dim]· {ev.name}({args_preview})[/dim]")
+                    console.print(f"[dim]· {escape(ev.name)}({escape(args_preview)})[/dim]")
                 elif isinstance(ev, ToolResultEvent):
                     if isinstance(ev.payload, dict) and "error" in ev.payload:
-                        console.print(f"[dim]  → {ev.name} error: {ev.payload['error']}[/dim]")
+                        error = escape(str(ev.payload["error"]))
+                        console.print(f"[dim]  → {escape(ev.name)} error: {error}[/dim]")
                     else:
                         count = ev.payload.get("count") if isinstance(ev.payload, dict) else None
                         tail = f" ({count} hits)" if count is not None else ""
-                        console.print(f"[dim]  → {ev.name}{tail}[/dim]")
+                        console.print(f"[dim]  → {escape(ev.name)}{escape(tail)}[/dim]")
                 elif isinstance(ev, TurnDoneEvent):
                     if ev.final_text and not parts:
                         parts.append(ev.final_text)
                         print(ev.final_text, end="", flush=True)
                 elif isinstance(ev, ErrorEvent):
-                    err_console.print(f"\n[red]error: {ev.message}[/red]")
+                    err_console.print(f"\n[red]error: {escape(ev.message)}[/red]")
             print()  # newline after the turn
             history.append({"role": "user", "content": text})
             history.append({"role": "assistant", "content": "".join(parts)})
@@ -527,17 +528,17 @@ def check_note_cmd(
             try:
                 standard = standard_file.read_text(encoding="utf-8")
             except OSError as exc:
-                err_console.print(f"[red]cannot read standard file: {exc}[/red]")
+                err_console.print(f"[red]cannot read standard file: {escape(str(exc))}[/red]")
                 raise typer.Exit(code=1) from exc
 
-        console.print(f"[dim]checking: {note_obj.title}[/dim]")
+        console.print(f"[dim]checking: {escape(note_obj.title)}[/dim]")
         report = check_note(
             llm=runtime.session.llm,
             note=note_obj,
             standard_answer=standard,
             instruction=instruction,
         )
-        console.print(f"[bold]{report.summary}[/bold]")
+        console.print(f"[bold]{escape(report.summary)}[/bold]")
         if not report.findings:
             console.print("[green]no concrete issues found[/green]")
             return
@@ -547,13 +548,13 @@ def check_note_cmd(
             )
             console.print(
                 Panel.fit(
-                    f"[bold]{finding.finding}[/bold]\n\n"
-                    f"[dim]{location} · {finding.severity} · "
+                    f"[bold]{escape(finding.finding)}[/bold]\n\n"
+                    f"[dim]{location} · {escape(finding.severity)} · "
                     f"confidence {finding.confidence:.2f}[/dim]\n"
-                    f"[italic]{finding.quote}[/italic]\n\n"
-                    f"{finding.why}\n\n"
-                    f"[cyan]suggestion[/cyan]: {finding.suggestion}\n"
-                    f"[cyan]diff instruction[/cyan]: {finding.fix_instruction}",
+                    f"[italic]{escape(finding.quote)}[/italic]\n\n"
+                    f"{escape(finding.why)}\n\n"
+                    f"[cyan]suggestion[/cyan]: {escape(finding.suggestion)}\n"
+                    f"[cyan]diff instruction[/cyan]: {escape(finding.fix_instruction)}",
                     title=f"finding {idx}",
                 )
             )

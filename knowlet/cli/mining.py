@@ -83,7 +83,13 @@ def mining_list() -> None:
             or "—"
         )
         srcs = ", ".join(s.url[:40] + ("…" if len(s.url) > 40 else "") for s in t.sources)
-        table.add_row(t.id[:8] + "…", t.name, sched, srcs, "yes" if t.enabled else "no")
+        table.add_row(
+            t.id[:8] + "…",
+            escape(t.name),
+            escape(sched),
+            escape(srcs),
+            "yes" if t.enabled else "no",
+        )
     console.print(table)
 
 
@@ -190,10 +196,10 @@ def mining_add(
     )
     problems = task.validate()
     if problems:
-        err_console.print(f"[red]invalid task:[/red] {'; '.join(problems)}")
+        err_console.print(f"[red]invalid task:[/red] {escape('; '.join(problems))}")
         raise typer.Exit(code=2)
     path = store.save(task)
-    console.print(f"[green]created[/green] → {path}")
+    console.print(f"[green]created[/green] → {escape(str(path))}")
 
 
 @app.command("edit")
@@ -211,11 +217,11 @@ def mining_edit(
     with exit_on_ambiguous_id():
         task = store.get(task_id)
     if task is None or task.path is None:
-        err_console.print(f"[red]task not found:[/red] {task_id}")
+        err_console.print(f"[red]task not found:[/red] {escape(task_id)}")
         raise typer.Exit(code=1)
     editor = os.environ.get("EDITOR") or "vi"
     subprocess.run([editor, str(task.path)], check=True)  # noqa: S603 — editor is the user's own $EDITOR
-    console.print(f"[green]edited[/green] → {task.path}")
+    console.print(f"[green]edited[/green] → {escape(str(task.path))}")
 
 
 @app.command("remove")
@@ -230,9 +236,9 @@ def mining_remove(
     with exit_on_ambiguous_id():
         removed = store.delete(task_id)
     if not removed:
-        err_console.print(f"[red]task not found:[/red] {task_id}")
+        err_console.print(f"[red]task not found:[/red] {escape(task_id)}")
         raise typer.Exit(code=1)
-    console.print(f"[green]removed[/green] {task_id}")
+    console.print(f"[green]removed[/green] {escape(task_id)}")
 
 
 @app.command("run")
@@ -277,7 +283,7 @@ def mining_reset(
     with exit_on_ambiguous_id():
         task = store.get(task_id)
     if task is None:
-        err_console.print(f"[red]task not found:[/red] {task_id}")
+        err_console.print(f"[red]task not found:[/red] {escape(task_id)}")
         raise typer.Exit(code=1)
     drafts = DraftStore(vault.drafts_dir)
     if delete_drafts and not yes:
@@ -291,7 +297,7 @@ def mining_reset(
             return
     out = reset_task_state(vault, task.id, drafts=drafts, delete_drafts=delete_drafts)
     console.print(
-        f"[green]reset[/green] {task.name} ({task.id[:8]}…)  "
+        f"[green]reset[/green] {escape(task.name)} ({task.id[:8]}…)  "
         f"seen_cleared={out['seen_cleared']}  drafts_deleted={out['drafts_deleted']}"
     )
 
@@ -315,7 +321,7 @@ def mining_run_all() -> None:
         return
     llm = LLMClient(cfg.llm)
     for t in tasks:
-        console.print(f"[bold]running[/bold] {t.name} ({t.id[:8]}…)")
+        console.print(f"[bold]running[/bold] {escape(t.name)} ({t.id[:8]}…)")
         report = run_task(t, vault, llm, default_output_language=cfg.general.language)
         _render_run_report(report)
 
@@ -334,10 +340,10 @@ def _run_one_task(task_id: str, limit: int | None = None) -> None:
     with exit_on_ambiguous_id():
         task = store.get(task_id)
     if task is None:
-        err_console.print(f"[red]task not found:[/red] {task_id}")
+        err_console.print(f"[red]task not found:[/red] {escape(task_id)}")
         raise typer.Exit(code=1)
     llm = LLMClient(cfg.llm)
-    console.print(f"[bold]running[/bold] {task.name} ({task.id[:8]}…)")
+    console.print(f"[bold]running[/bold] {escape(task.name)} ({task.id[:8]}…)")
     report = run_task(
         task,
         vault,
@@ -359,6 +365,6 @@ def _render_run_report(report: RunReport) -> None:
         line += f"  errors={len(report.errors)}"
     console.print(line)
     for err in report.errors[:5]:
-        console.print(f"  [red]· {err}[/red]")
+        console.print(f"  [red]· {escape(str(err))}[/red]")
     if len(report.errors) > 5:
         console.print(f"  [dim]…{len(report.errors) - 5} more errors[/dim]")

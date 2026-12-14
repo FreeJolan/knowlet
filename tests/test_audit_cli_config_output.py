@@ -117,3 +117,96 @@ def test_doctor_reports_unreadable_config_as_failed_check(tmp_path, monkeypatch)
     _no_traceback(result)
     assert "config" in result.output
     assert "1 failure" in result.output
+
+
+# --------------------------------------------------------------- CLI-5 Rich markup
+
+
+def _bracket_notes(vault: Vault) -> tuple[Note, Note]:
+    a = Note(id=new_id(), title=CRASHING, body="a", tags=["[x]"])
+    b = Note(id=new_id(), title=SWALLOWED, body="b", tags=["[x]"])
+    _write_and_index(vault, a)
+    _write_and_index(vault, b)
+    return a, b
+
+
+def test_ls_and_tags_show_print_bracketed_titles_literally(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    _bracket_notes(vault)
+
+    for argv in (["ls"], ["tags", "show", "[x]"], ["tags", "list"]):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 0, (argv, result.output, result.exception)
+        if argv[-1] != "list":
+            assert CRASHING in result.output
+            assert SWALLOWED in result.output
+        assert "[x]" in result.output
+
+
+def test_notes_delete_confirm_prints_bracketed_title(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    a, _b = _bracket_notes(vault)
+
+    result = runner.invoke(app, ["notes", "delete", a.id], input="n\n")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert CRASHING in result.output
+    assert (vault.notes_dir / a.filename).exists()
+
+
+def test_events_tail_prints_bracketed_payload(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    store = AuditEventStore(vault.root)
+    try:
+        store.append(
+            AuditEvent(kind="note.created", entity_type="note", entity_id="x", payload={"t": "[/x]"})
+        )
+    finally:
+        store.close()
+
+    result = runner.invoke(app, ["events", "tail"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "[/x]" in result.output
+
+
+def test_capture_file_with_bracketed_heading(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    src = tmp_path / "in.md"
+    src.write_text(f"# {CRASHING}\n\nbody\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["capture", "file", str(src), "--kind", "reference"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert CRASHING in result.output
+
+
+def test_drafts_list_and_show_print_bracketed_title(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    draft = Draft(id=new_id(), title=SWALLOWED, body="b", source="[/src]")
+    DraftStore(vault.drafts_dir).save(draft)
+
+    for argv in (["drafts", "list"], ["drafts", "show", draft.id]):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 0, (argv, result.output, result.exception)
+        assert SWALLOWED in result.output
+        assert "[/src]" in result.output
+
+
+def test_repl_tool_call_previews_print_arguments_literally(capsys):
+    from knowlet.cli.chat_repl import _stream_turn_to_console
+
+    events = [
+        ToolCallEvent(name="search_notes", arguments={"query": "[/dev/null]"}),
+        ToolResultEvent(name="search_notes", payload={"error": "bad [/q]"}),
+        ErrorEvent(message="boom [/e]"),
+        TurnDoneEvent(final_text=""),
+    ]
+    runtime = SimpleNamespace(session=SimpleNamespace(user_turn_stream=lambda _t: iter(events)))
+
+    _stream_turn_to_console(runtime, "hi")
+
+    out = capsys.readouterr()
+    assert "[/dev/null]" in out.out
+    assert "bad [/q]" in out.out
+    assert "boom [/e]" in out.err

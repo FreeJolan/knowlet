@@ -35,7 +35,7 @@ def resolve_vault_or_die() -> Vault:
     try:
         root = find_vault()
     except VaultNotFoundError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=2) from exc
     # Phase 2 E — every vault gets the audit log (Slice 4.B) and
     # backup store (Slice 4.E) attached. Producer methods emit
@@ -108,8 +108,8 @@ def render_notes_table(rows: list[dict[str, Any]], recent: bool) -> None:
     for r in rows:
         table.add_row(
             r["id"][:8] + "…",
-            r["title"],
-            ", ".join(r["tags"]),
+            escape(r["title"]),
+            escape(", ".join(r["tags"])),
             r["updated_at"] if recent else r["created_at"],
         )
     console.print(table)

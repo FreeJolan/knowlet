@@ -23,6 +23,7 @@ from typing import Annotated, Literal
 
 import typer
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 
 from knowlet.cli._common import (
@@ -55,7 +56,7 @@ def _decide_interactively(default: str | None = None) -> Decision:
         if ans in ("s", "skip", ""):
             console.print("[dim]skipped — nothing written[/dim]")
             raise typer.Exit(code=0)
-        console.print(f"[red]invalid:[/red] {ans!r}")
+        console.print(f"[red]invalid:[/red] {escape(repr(ans))}")
 
 
 def _commit_capsule(*, title: str, body: str, source: str | None, decision: Decision) -> None:
@@ -96,7 +97,7 @@ def _commit_capsule(*, title: str, body: str, source: str | None, decision: Deci
         )
     finally:
         idx.close()
-    console.print(f"[green]saved as {decision}[/green] → {path}")
+    console.print(f"[green]saved as {decision}[/green] → {escape(str(path))}")
 
 
 @app.command("url")
@@ -133,16 +134,16 @@ def capture_url_cmd(
     try:
         cap = capture_url(url, llm)
     except FetchError as exc:
-        err_console.print(f"[red]fetch failed:[/red] {exc}")
+        err_console.print(f"[red]fetch failed:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     except ExtractionError as exc:
-        err_console.print(f"[red]extraction failed:[/red] {exc}")
+        err_console.print(f"[red]extraction failed:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
 
     console.print(
         Panel(
             Markdown(cap.summary or "(no summary)"),
-            title=f"{cap.title}  [dim]· {cap.hostname}[/dim]",
+            title=f"{escape(cap.title)}  [dim]· {escape(cap.hostname)}[/dim]",
         )
     )
 
@@ -151,7 +152,9 @@ def capture_url_cmd(
     elif kind in ("knowledge", "reference", "defer"):
         decision = kind  # type: ignore[assignment]
     else:
-        err_console.print(f"[red]invalid --kind:[/red] {kind!r} (knowledge / reference / defer)")
+        err_console.print(
+            f"[red]invalid --kind:[/red] {escape(repr(kind))} (knowledge / reference / defer)"
+        )
         raise typer.Exit(code=1)
     _commit_capsule(
         title=cap.title or url,
@@ -178,12 +181,12 @@ def capture_file_cmd(
     Mirrors POST /api/capture/file + /api/capture/decide. PDF is
     deferred per Stage 3 scope (2026-05-21)."""
     if not path.exists():
-        err_console.print(f"[red]file not found:[/red] {path}")
+        err_console.print(f"[red]file not found:[/red] {escape(str(path))}")
         raise typer.Exit(code=1)
     suffix = path.suffix.lower().lstrip(".")
     if suffix not in ("md", "markdown", "txt", "text"):
         err_console.print(
-            f"[red]unsupported file type:[/red] .{suffix}  "
+            f"[red]unsupported file type:[/red] .{escape(suffix)}  "
             f"(only .md / .txt supported — PDF on roadmap)"
         )
         raise typer.Exit(code=1)
@@ -196,13 +199,15 @@ def capture_file_cmd(
             title = stripped.lstrip("#").strip() or title
             break
 
-    console.print(Panel(Markdown(text[:1500] or "(empty)"), title=title))
+    console.print(Panel(Markdown(text[:1500] or "(empty)"), title=escape(title)))
 
     if kind is None:
         decision = _decide_interactively()
     elif kind in ("knowledge", "reference", "defer"):
         decision = kind  # type: ignore[assignment]
     else:
-        err_console.print(f"[red]invalid --kind:[/red] {kind!r} (knowledge / reference / defer)")
+        err_console.print(
+            f"[red]invalid --kind:[/red] {escape(repr(kind))} (knowledge / reference / defer)"
+        )
         raise typer.Exit(code=1)
     _commit_capsule(title=title, body=text, source=str(path.name), decision=decision)

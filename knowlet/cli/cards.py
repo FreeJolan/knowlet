@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -44,7 +45,7 @@ def cards_new(
         fsrs_state=initial_state(),
     )
     path = store.save(card)
-    console.print(f"[green]created[/green] → {path}")
+    console.print(f"[green]created[/green] → {escape(str(path))}")
 
 
 @app.command("due")
@@ -69,8 +70,8 @@ def cards_due(
     for c in due:
         table.add_row(
             c.id[:8] + "…",
-            c.front[:60] + ("…" if len(c.front) > 60 else ""),
-            ", ".join(c.tags),
+            escape(c.front[:60] + ("…" if len(c.front) > 60 else "")),
+            escape(", ".join(c.tags)),
             parse_due(c).strftime("%Y-%m-%d %H:%M"),
         )
     console.print(table)
@@ -150,11 +151,11 @@ def cards_show(
                 card = c
                 break
     if card is None:
-        err_console.print(f"[red]card not found:[/red] {card_id}")
+        err_console.print(f"[red]card not found:[/red] {escape(card_id)}")
         raise typer.Exit(code=1)
     console.print(Panel(Markdown(card.front), title="front"))
     console.print(Panel(Markdown(card.back), title="back"))
     console.print(
-        f"[dim]tags: {', '.join(card.tags) or '—'}  ·  "
+        f"[dim]tags: {escape(', '.join(card.tags) or '—')}  ·  "
         f"due: {card.fsrs_state.get('due') or '—'}[/dim]"
     )

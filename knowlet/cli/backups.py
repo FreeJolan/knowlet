@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 from knowlet.cli._common import (
@@ -59,8 +60,8 @@ def backups_list(
     for r in rows:
         table.add_row(
             r.timestamp,
-            f"{r.entity_type}/{r.entity_id}",
-            str(r.path),
+            escape(f"{r.entity_type}/{r.entity_id}"),
+            escape(str(r.path)),
         )
     console.print(table)
 
@@ -77,12 +78,12 @@ def backups_restore(
     store = BackupStore(vault.root)
     try:
         out = store.restore(backup, dest)
-        console.print(f"[green]restored[/green] {backup.name} → {out}")
+        console.print(f"[green]restored[/green] {escape(backup.name)} → {escape(str(out))}")
     except FileExistsError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     except FileNotFoundError as exc:
-        err_console.print(f"[red]backup not found:[/red] {backup}")
+        err_console.print(f"[red]backup not found:[/red] {escape(str(backup))}")
         raise typer.Exit(code=2) from exc
 
 
@@ -112,5 +113,5 @@ def backups_prune(
                 old.unlink()
                 deleted += 1
             except OSError:
-                err_console.print(f"[yellow]could not delete[/yellow] {old}")
+                err_console.print(f"[yellow]could not delete[/yellow] {escape(str(old))}")
     console.print(f"[green]pruned[/green] {deleted} files (kept {keep} per id)")
