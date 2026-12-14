@@ -69,3 +69,148 @@ def test_restore_vault_rejects_note_id_escaping_the_vault(
     assert report.skipped_count == 1
     escaped = [p for p in tmp_path.rglob("escaped.md")]
     assert escaped == [], f"restore wrote outside the vault: {escaped}"
+
+
+# ------------------------------------------------------------------
+# shared helpers
+# ------------------------------------------------------------------
+
+
+def _seed_creds(root: Path) -> None:
+    from knowlet.core.sync.credentials import (
+        SyncCredentials,
+        credentials_path,
+        save_credentials,
+    )
+    from knowlet.core.sync.oauth import SCOPES
+
+    save_credentials(
+        credentials_path(root),
+        SyncCredentials(
+            user_email="alice@example.com",
+            token={
+                "scopes": list(SCOPES),
+                "token": "x",
+                "refresh_token": "y",
+                "client_id": "c",
+                "client_secret": "s",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            },
+        ),
+    )
+
+
+def _upsert(root: Path, **kw: Any) -> None:
+    store = SyncStateStore(root)
+    try:
+        store.upsert_file_state(
+            FileState(
+                entity_type=kw["entity_type"],
+                entity_id=kw["entity_id"],
+                drive_file_id=kw.get("drive_file_id"),
+                last_known_etag=kw.get("etag"),
+                last_synced_at=kw.get("last_synced_at", "2026-06-01T00:00:00Z"),
+                dirty=kw.get("dirty", False),
+                delete_intent=kw.get("delete_intent"),
+            )
+        )
+    finally:
+        store.close()
+
+
+def _row(root: Path, entity_type: str, entity_id: str) -> FileState | None:
+    store = SyncStateStore(root)
+    try:
+        return store.get_file_state(entity_type, entity_id)
+    finally:
+        store.close()
+
+
+def _http_error(status: int) -> Exception:
+    from googleapiclient.errors import HttpError
+
+    class _Resp(dict):
+        def __init__(self, status: int) -> None:
+            super().__init__()
+            self.status = status
+            self.reason = "gone"
+
+    return HttpError(_Resp(status), b'{"error": {"message": "File not found"}}')
+
+
+class _DeleteService:
+    """files().delete / files().update(trashed) raise the canned error."""
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+        self.calls = 0
+
+    def files(self) -> _DeleteService:
+        return self
+
+    def delete(self, **_kw: Any) -> _DeleteService:
+        return self
+
+    def update(self, **_kw: Any) -> _DeleteService:
+        return self
+
+    def execute(self) -> None:
+        self.calls += 1
+        raise self.exc
+
+
+# ------------------------------------------------------------------
+# SYNC-8 — a Drive delete that answers 404/410 is already done
+# ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "intent"), [(404, "hard"), (410, "soft")])
+def test_drainer_treats_gone_drive_file_as_deleted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, intent: str
+) -> None:
+    from knowlet.core.sync.drainer import PushDrainer
+
+    _seed_creds(tmp_path)
+    _upsert(
+        tmp_path,
+        entity_type="note",
+        entity_id="01GONE",
+        drive_file_id="DRIVE-GONE",
+        etag="rev-1",
+        delete_intent=intent,
+    )
+    service = _DeleteService(_http_error(status))
+    monkeypatch.setattr("knowlet.core.sync.drive_client.DriveClient.service", lambda _self: service)
+    drainer = PushDrainer(vault_root=tmp_path, note_lookup=lambda _id: None)
+
+    drainer.tick_once()
+    drainer.tick_once()
+
+    assert service.calls == 1, "a gone Drive file must not be re-deleted every tick"
+    assert _row(tmp_path, "note", "01GONE") is None
+    assert drainer.failures == {}
+
+
+def test_drainer_keeps_retrying_other_delete_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.drainer import PushDrainer
+
+    _seed_creds(tmp_path)
+    _upsert(
+        tmp_path,
+        entity_type="note",
+        entity_id="01FLAKY",
+        drive_file_id="DRIVE-FLAKY",
+        etag="rev-1",
+        delete_intent="soft",
+    )
+    service = _DeleteService(_http_error(503))
+    monkeypatch.setattr("knowlet.core.sync.drive_client.DriveClient.service", lambda _self: service)
+    drainer = PushDrainer(vault_root=tmp_path, note_lookup=lambda _id: None)
+
+    drainer.tick_once()
+
+    row = _row(tmp_path, "note", "01FLAKY")
+    assert row is not None and row.delete_intent == "soft"
+    assert "01FLAKY" in drainer.failures

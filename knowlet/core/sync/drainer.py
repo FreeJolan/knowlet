@@ -71,6 +71,15 @@ from knowlet.core.vault import Vault
 logger = logging.getLogger(__name__)
 
 
+def _is_drive_file_gone(exc: BaseException) -> bool:
+    """True for a Drive HTTP 404 / 410 (googleapiclient ``HttpError``)."""
+    status: Any = getattr(getattr(exc, "resp", None), "status", None)
+    try:
+        return int(status) in (404, 410)
+    except (TypeError, ValueError):
+        return False
+
+
 class RuntimeNotReadyError(RuntimeError):
     """Raised by a drainer callback (note / attachment / synced-file
     lookup, untracked sweep) when the host runtime cannot answer yet,
@@ -538,14 +547,22 @@ class PushDrainer:
                         body={"trashed": True},
                     ).execute()
             except Exception as exc:
-                logger.warning(
-                    "drainer: Drive %s-delete failed for %s: %r — will retry",
-                    row.delete_intent,
+                if not _is_drive_file_gone(exc):
+                    logger.warning(
+                        "drainer: Drive %s-delete failed for %s: %r — will retry",
+                        row.delete_intent,
+                        row.entity_id,
+                        exc,
+                    )
+                    self._record_failure(row.entity_id, exc)
+                    continue
+                # The file is already gone on Drive (another device or a
+                # previous attempt whose response was lost removed it):
+                # the delete is done. Retrying would 404 forever.
+                logger.info(
+                    "drainer: Drive file for %s already gone; dropping delete intent",
                     row.entity_id,
-                    exc,
                 )
-                self._record_failure(row.entity_id, exc)
-                continue
             store.remove_file_state(row.entity_type, row.entity_id)
             self.on_synced(row.entity_id)
             self._clear_failure(row.entity_id)
