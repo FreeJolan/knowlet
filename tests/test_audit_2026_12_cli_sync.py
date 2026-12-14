@@ -124,3 +124,57 @@ def test_sync_push_reports_a_failing_vault_file_and_keeps_going(
     assert result.exit_code == 1
     assert "01OK.json" in pushed, "files after the failing one must still be pushed"
     assert "01BAD.json" in result.output
+
+
+# ------------------------------------------------------------------
+# SYNC-7 — `knowlet sync push` only pushes what changed locally
+# ------------------------------------------------------------------
+
+
+def test_sync_push_only_pushes_notes_and_files_with_local_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note, new_id
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    vault = _vault(tmp_path, monkeypatch)
+    synced = Note(id=new_id(), title="Synced", body="unchanged")
+    edited = Note(id=new_id(), title="Edited", body="local edit")
+    fresh = Note(id=new_id(), title="Fresh", body="never pushed")
+    for n in (synced, edited, fresh):
+        vault.write_note(n)
+    # last_synced_at in the future: the files are not newer than the sync.
+    _track(vault, "note", synced.id, drive_file_id="DRIVE-S", etag="rev-1")
+    _track(vault, "note", edited.id, drive_file_id="DRIVE-E", etag="rev-1", dirty=True)
+    (vault.cards_dir / "01CARD.json").write_text('{"front": "q"}', encoding="utf-8")
+    _track(vault, CARD_ENTITY_TYPE, "01CARD.json", drive_file_id="DRIVE-C", etag="rev-1")
+    pushed_notes: list[str] = []
+    pushed_files: list[str] = []
+
+    def _push_note(*, note: Any, **_kw: Any) -> PushResult:
+        pushed_notes.append(note.id)
+        return PushResult(
+            entity_type="note",
+            entity_id=note.id,
+            drive_file=_drive_file("DRIVE-X", "rev-2"),
+            created=False,
+        )
+
+    def _push_vault_file(*, entity_type: str, entity_id: str, **_kw: Any) -> PushResult:
+        pushed_files.append(entity_id)
+        return PushResult(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            drive_file=_drive_file("DRIVE-Y", "rev-2"),
+            created=False,
+        )
+
+    monkeypatch.setattr("knowlet.core.sync.push.push_note", _push_note)
+    monkeypatch.setattr("knowlet.core.sync.push.push_vault_file", _push_vault_file)
+
+    result = runner.invoke(app, ["sync", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(pushed_notes) == sorted([edited.id, fresh.id])
+    assert "01CARD.json" not in pushed_files
+    assert "Conflict" not in result.output

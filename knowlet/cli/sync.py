@@ -496,8 +496,14 @@ def sync_push(
 
             pushed = 0
             failed = 0
+            unchanged = 0
             conflicts: list[ConflictReport] = []
             for n in targets:
+                if not _has_local_changes(state, "note", n.id, n.path):
+                    unchanged += 1
+                    if note_id:
+                        console.print(f"[dim]{n.title} ({n.id}) has no local changes.[/dim]")
+                    continue
                 try:
                     result = push_note(service=service, state=state, note=n)
                 except NoteFileMissingError as exc:
@@ -548,6 +554,9 @@ def sync_push(
                         )
                         attachment_pushed += 1
                 for item in iter_syncable_vault_files(vault.root):
+                    if not _has_local_changes(state, item.entity_type, item.entity_id, item.path):
+                        unchanged += 1
+                        continue
                     try:
                         result = push_vault_file(
                             service=service,
@@ -578,7 +587,8 @@ def sync_push(
             console.print(
                 f"\n[bold]{pushed} note(s), {attachment_pushed} attachment(s), "
                 f"{vault_file_pushed} vault file(s) pushed, "
-                f"{len(conflicts)} conflict(s), {failed} failed.[/bold]"
+                f"{unchanged} unchanged, {len(conflicts)} conflict(s), "
+                f"{failed} failed.[/bold]"
             )
             if conflicts:
                 console.print(
@@ -592,6 +602,24 @@ def sync_push(
     except SyncDependenciesMissingError as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=3) from exc
+
+
+def _has_local_changes(state: Any, entity_type: str, entity_id: str, path: Path | None) -> bool:
+    """Whether ``knowlet sync push`` has anything to send for this file:
+    never pushed, queued dirty, or edited since its last sync.
+
+    A clean row is skipped. Re-uploading it only bumps the Drive
+    revision, and when its Drive copy moved it is merely behind (the
+    app's preflight pulls it) - pushing it would report a conflict and
+    invite ``--strategy mine`` to overwrite the newer remote edit."""
+    from knowlet.core.sync.status import has_unpushed_local_changes
+
+    row = state.get_file_state(entity_type, entity_id)
+    if row is None or not row.drive_file_id:
+        return True
+    if row.delete_intent is not None:
+        return False
+    return has_unpushed_local_changes(row, path)
 
 
 def _note_for_push(vault: Any, path: Path) -> Any:
