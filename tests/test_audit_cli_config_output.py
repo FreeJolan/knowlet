@@ -392,3 +392,29 @@ def test_sync_restore_vault_json_parses_when_piped(tmp_path, monkeypatch):
     payload = json.loads(result.stdout)
     assert payload["path"] == str(dest.resolve())
     assert payload["materialized_count"] == 3
+
+
+# --------------------------------------------------------------- CLI-7 migrate-filenames
+
+
+def test_migrate_filenames_leaves_hand_named_files_alone(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    vault.notes_dir.mkdir(parents=True, exist_ok=True)
+    hand = vault.notes_dir / "Call with Alice.md"
+    hand.write_text("Agenda: budget\n", encoding="utf-8")
+    no_id = vault.notes_dir / "Obsidian note.md"
+    no_id.write_text("---\ntitle: Obsidian note\n---\nbody\n", encoding="utf-8")
+    legacy = Note(id=new_id(), title="Legacy", body="old")
+    legacy_path = vault.notes_dir / f"{legacy.id}-legacy.md"
+    legacy_path.write_text(legacy.to_markdown(), encoding="utf-8")
+
+    result = runner.invoke(app, ["vault", "migrate-filenames"])
+
+    assert result.exit_code == 0, result.output
+    assert hand.read_text(encoding="utf-8") == "Agenda: budget\n"
+    assert no_id.exists()
+    assert (vault.notes_dir / f"{legacy.id}.md").exists()
+    assert not legacy_path.exists()
+    assert sorted(p.name for p in vault.notes_dir.glob("*.md")) == sorted(
+        ["Call with Alice.md", "Obsidian note.md", f"{legacy.id}.md"]
+    )

@@ -84,7 +84,18 @@ def vault_migrate_filenames(
         try:
             note = Note.from_file(path)
         except Exception as exc:
-            err_console.print(f"[yellow]skip[/yellow] {path.name}: {exc}")
+            err_console.print(f"[yellow]skip[/yellow] {escape(path.name)}: {escape(str(exc))}")
+            skipped_no_id.append(path)
+            continue
+        if (
+            note.frontmatter_status != "valid"
+            or note.id_assigned
+            or not path.stem.startswith(note.id)
+        ):
+            # No frontmatter id, or not named `<id>-<slug>`: a hand-named
+            # file. Its name is often its only title, so a fresh-ULID
+            # rename would lose it.
+            console.print(f"[dim]skip {escape(path.name)}: no <id> prefix, left alone[/dim]")
             skipped_no_id.append(path)
             continue
         target = vault.notes_dir / f"{note.id}.md"
@@ -93,7 +104,7 @@ def vault_migrate_filenames(
             continue
         if target.exists():
             err_console.print(
-                f"[red]collision[/red] {path.name} → {target.name} already exists, leaving in place"
+                f"[red]collision[/red] {escape(path.name)} → {target.name} already exists, leaving in place"
             )
             collisions.append(path)
             continue
@@ -107,10 +118,10 @@ def vault_migrate_filenames(
 
     for src, dst in renamed:
         if dry_run:
-            console.print(f"[dim]would rename[/dim] {src.name} → {dst.name}")
+            console.print(f"[dim]would rename[/dim] {escape(src.name)} → {dst.name}")
         else:
             src.rename(dst)
-            console.print(f"[green]renamed[/green] {src.name} → {dst.name}")
+            console.print(f"[green]renamed[/green] {escape(src.name)} → {dst.name}")
 
     if dry_run:
         console.print(
