@@ -2535,7 +2535,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             load_credentials,
         )
         from knowlet.core.sync.drive_client import DriveClient
-        from knowlet.core.sync.freshness import mark_freshness_synced
+        from knowlet.core.sync.freshness import (
+            capture_freshness_cursor,
+            mark_freshness_synced,
+        )
         from knowlet.core.sync.preflight import preflight_scan
         from knowlet.core.sync.state import SyncStateStore
 
@@ -2567,6 +2570,19 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
 
         store = SyncStateStore(vault.root)
         try:
+            # The realtime cursor saved after a clean scan must be taken
+            # BEFORE the scan lists Drive: one fetched afterwards would
+            # skip remote changes made while the scan was running.
+            cursor_ok = True
+            start_token: str | None = None
+            try:
+                start_token = capture_freshness_cursor(
+                    state_store=store,
+                    client_factory=drive_client_factory,
+                )
+            except Exception:
+                log.warning("preflight: could not read Drive change cursor", exc_info=True)
+                cursor_ok = False
             report = preflight_scan(
                 vault_root=vault.root,
                 state_store=store,
@@ -2581,10 +2597,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     _delete_local_vault_file_for_drive_deleted if runtime_ready else None
                 ),
             )
-            if _preflight_cleared_for_freshness(report):
+            if cursor_ok and _preflight_cleared_for_freshness(report):
                 mark_freshness_synced(
                     state_store=store,
                     client_factory=drive_client_factory,
+                    start_page_token=start_token,
                 )
         finally:
             store.close()

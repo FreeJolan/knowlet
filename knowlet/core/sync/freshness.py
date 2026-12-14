@@ -131,23 +131,46 @@ def check_sync_freshness(
     )
 
 
-def mark_freshness_synced(
+def capture_freshness_cursor(
     *,
     state_store: SyncStateStore,
     client_factory: ClientFactory,
 ) -> str | None:
-    """Advance the Drive changes cursor after a successful sync gate.
+    """Drive's changes position "now", taken right BEFORE a preflight.
 
-    Called after preflight/pull has reconciled the vault. We fetch a
-    fresh token representing "now" instead of trusting a stale probe
-    response, so changes that happen during preflight are not skipped.
-    """
+    Persist it with ``mark_freshness_synced(start_page_token=...)`` once
+    the preflight succeeds: anything changed on Drive while the scan ran
+    then still shows up in the next probe. None in backup mode or when
+    no Drive client is available; Drive errors propagate."""
     if state_store.sync_mode() == "backup":
         return None
     client = client_factory()
     if client is None:
         return None
-    token = get_initial_start_page_token(client)
+    return get_initial_start_page_token(client)
+
+
+def mark_freshness_synced(
+    *,
+    state_store: SyncStateStore,
+    client_factory: ClientFactory,
+    start_page_token: str | None = None,
+) -> str | None:
+    """Advance the Drive changes cursor after a successful sync gate.
+
+    ``start_page_token`` should be the cursor captured before the
+    preflight (``capture_freshness_cursor``): a token fetched afterwards
+    would skip remote changes made while the scan was running. Without
+    one, a token representing "now" is fetched.
+    """
+    if state_store.sync_mode() == "backup":
+        return None
+    token = start_page_token
+    if token is None:
+        client = client_factory()
+        if client is None:
+            return None
+        token = get_initial_start_page_token(client)
     state_store.set_start_page_token(token)
     return token
 

@@ -67,7 +67,12 @@ class _FakeDrive:
 
     def __init__(self) -> None:
         self.files: dict[str, tuple[str, bytes, str]] = {}
+        # Drive's change-log position; getStartPageToken returns "now".
+        self.clock = 0
         self.start_tokens: list[str] = []
+        # Simulates another device writing right after the appData
+        # listing was taken.
+        self.change_after_listing = False
 
     def put(self, file_id: str, name: str, body: bytes, rev: str) -> None:
         self.files[file_id] = (name, body, rev)
@@ -79,19 +84,23 @@ class _FakeDrive:
         monkeypatch.setattr(
             "knowlet.core.sync.preflight._maybe_heartbeat_pass", lambda **_kw: object()
         )
-        monkeypatch.setattr(
-            "knowlet.core.sync.files.list_appdata_revisions",
-            lambda _service: {
+
+        def _list(_service: Any) -> dict[str, DriveFileBrief]:
+            listing = {
                 fid: DriveFileBrief(head_revision_id=rev, name=name)
                 for fid, (name, _body, rev) in self.files.items()
-            },
-        )
+            }
+            if self.change_after_listing:
+                self.clock += 1
+            return listing
+
+        monkeypatch.setattr("knowlet.core.sync.files.list_appdata_revisions", _list)
         monkeypatch.setattr(
             "knowlet.core.sync.files.download_file", lambda _service, fid: self.files[fid][1]
         )
 
         def _token(_client: Any) -> str:
-            token = f"tok-{len(self.start_tokens) + 1}"
+            token = f"tok-{self.clock}"
             self.start_tokens.append(token)
             return token
 
@@ -190,3 +199,29 @@ def test_pulled_config_snapshot_keeps_runtime_llm_client_live(
     r = client.put("/api/llm/config", json={"base_url": "https://after.example.test/v1"})
     assert r.status_code == 200, r.text
     assert runtime.llm.cfg.base_url == "https://after.example.test/v1"
+
+
+# ------------------------------------------------------------------
+# SYNC-6 — the cursor must not skip changes made during preflight
+# ------------------------------------------------------------------
+
+
+def test_preflight_persists_cursor_captured_before_the_scan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _app_obj, client, v = _app(tmp_path)
+    _connect(v)
+    drive = _FakeDrive()
+    drive.install(monkeypatch)
+    drive.change_after_listing = True
+
+    assert client.post("/api/sync/preflight").status_code == 200
+
+    store = SyncStateStore(v.root)
+    try:
+        cursor = store.start_page_token()
+    finally:
+        store.close()
+    # The change that landed after the listing (clock 0 -> 1) was not
+    # reconciled by this scan, so the next probe must still see it.
+    assert cursor == "tok-0"
