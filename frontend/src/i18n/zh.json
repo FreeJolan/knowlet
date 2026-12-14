@@ -135,7 +135,9 @@
     "bodyLabel": "正文",
     "editCancel": "取消",
     "editSave": "保存为草稿",
-    "editSaveApprove": "保存并 Approve"
+    "editSaveApprove": "保存并 Approve",
+    "editSaveFailed": "草稿保存失败：{{detail}}",
+    "editApproveFailed": "Approve 失败：{{detail}}"
   },
   "digest": {
     "title": "Digest",
@@ -353,11 +355,14 @@
     "emptyTitle": "还没有快捷操作。",
     "emptyHint": "在新建文档对话框勾选「保存为快捷操作」,或者点上方 + 直接新建一个独立预设。",
     "run": "运行",
+    "runFailed": "快捷操作运行失败：{{detail}}",
     "edit": "编辑",
     "delete": "删除",
+    "deleteFailed": "快捷操作删除失败：{{detail}}",
     "deleteConfirm": "删除「{{name}}」?",
     "editorTitleNew": "新建快捷操作",
     "editorTitleEdit": "编辑快捷操作",
+    "saveFailed": "快捷操作保存失败：{{detail}}",
     "editorSaveNew": "创建",
     "editorSaveEdit": "保存",
     "creating": "创建中…",
@@ -736,6 +741,7 @@
     "modelsLoaded": "✓ 已连接 · {{count}} 个模型可用",
     "modelsRefreshHint": "点 ↻ 从 provider 获取模型列表",
     "save": "保存",
+    "saveFailed": "AI 设置保存失败：{{detail}}",
     "saveNeedsBaseUrl": "请先填 Base URL",
     "saveNeedsModel": "请先选择或填入 Model(否则 AI 调用将失败)",
     "test": "测试连接",

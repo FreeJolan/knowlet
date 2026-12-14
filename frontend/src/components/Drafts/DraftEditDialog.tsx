@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { apiErrorDetail } from "@/lib/apiError";
 import { QK } from "@/lib/queryClient";
 
 interface Props {
@@ -87,6 +88,16 @@ export function DraftEditDialog({
   });
 
   const busy = saveMut.isPending || approveMut.isPending;
+  // A refused save / approve keeps the dialog open; say why.
+  const errorText = saveMut.isError
+    ? t("drafts.editSaveFailed", {
+        detail: apiErrorDetail(saveMut.error, String(saveMut.error)),
+      })
+    : approveMut.isError
+      ? t("drafts.editApproveFailed", {
+          detail: apiErrorDetail(approveMut.error, String(approveMut.error)),
+        })
+      : null;
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
@@ -140,6 +151,16 @@ export function DraftEditDialog({
           />
         </label>
 
+        {errorText && (
+          <div
+            role="alert"
+            className="text-destructive text-xs"
+            data-testid="draft-edit-error"
+          >
+            {errorText}
+          </div>
+        )}
+
         <div className="flex flex-wrap justify-end gap-2 pt-1">
           <button
             type="button"
@@ -153,7 +174,10 @@ export function DraftEditDialog({
           </button>
           <button
             type="button"
-            onClick={() => saveMut.mutate()}
+            onClick={() => {
+              approveMut.reset();
+              saveMut.mutate();
+            }}
             disabled={busy || !dirty}
             className="rounded border px-3 py-1.5 text-xs disabled:opacity-50"
             style={{ borderColor: "var(--line)" }}
@@ -166,7 +190,10 @@ export function DraftEditDialog({
           </button>
           <button
             type="button"
-            onClick={() => approveMut.mutate()}
+            onClick={() => {
+              saveMut.reset();
+              approveMut.mutate();
+            }}
             disabled={busy || !title.trim()}
             className="rounded border px-3 py-1.5 text-xs"
             style={{

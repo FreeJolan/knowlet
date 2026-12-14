@@ -65,6 +65,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { apiErrorDetail } from "@/lib/apiError";
 import { QK } from "@/lib/queryClient";
 import {
   getThemePreference,
@@ -957,6 +958,18 @@ function LLMConfigPanel(): React.ReactNode {
             {t("llm.test")}
           </button>
         </div>
+
+        {update.isError && (
+          <div
+            role="alert"
+            className="text-destructive text-xs"
+            data-testid="llm-save-error"
+          >
+            {t("llm.saveFailed", {
+              detail: apiErrorDetail(update.error, String(update.error)),
+            })}
+          </div>
+        )}
 
         {testMut.data && (
           <div
