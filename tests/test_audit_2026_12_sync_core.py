@@ -213,3 +213,60 @@ def test_drainer_keeps_retrying_other_delete_errors(
     row = _row(tmp_path, "note", "01FLAKY")
     assert row is not None and row.delete_intent == "soft"
     assert "01FLAKY" in drainer.failures
+
+
+# ------------------------------------------------------------------
+# SYNC-4 — a save between note lookup and upload must not read as synced
+# ------------------------------------------------------------------
+
+
+def test_drainer_save_between_lookup_and_upload_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note, new_id
+    from knowlet.core.sync.drainer import PushDrainer
+    from knowlet.core.sync.files import DriveFile
+
+    vault = _vault(tmp_path)
+    _seed_creds(vault.root)
+    note = Note(id=new_id(), title="alpha", body="version 1")
+    path = vault.write_note(note)
+    _upsert(
+        vault.root,
+        entity_type="note",
+        entity_id=note.id,
+        drive_file_id="DRIVE-N",
+        etag="rev-1",
+        dirty=True,
+    )
+    uploaded: list[bytes] = []
+
+    def _service(_self: Any) -> object:
+        # Autosave lands after the drainer parsed the note but before
+        # push_note snapshots the file.
+        saved = Note.from_file(path)
+        saved.body = "version 2"
+        vault.write_note(saved)
+        return object()
+
+    def _update(_service: Any, *, file_id: str, content: bytes, **_kw: Any) -> DriveFile:
+        uploaded.append(content)
+        return DriveFile(
+            id=file_id,
+            name="n.md",
+            mime_type="text/markdown",
+            modified_time=None,
+            head_revision_id="rev-2",
+        )
+
+    monkeypatch.setattr("knowlet.core.sync.drive_client.DriveClient.service", _service)
+    monkeypatch.setattr("knowlet.core.sync.push.update_file_conditional", _update)
+    drainer = PushDrainer(vault_root=vault.root, note_lookup=lambda _id: vault.read_note(path))
+
+    drainer.tick_once()
+
+    row = _row(vault.root, "note", note.id)
+    assert row is not None
+    assert len(uploaded) == 1
+    if b"version 2" not in uploaded[0]:
+        assert row.dirty is True, "v2 was never uploaded but the row was marked synced"

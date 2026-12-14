@@ -124,10 +124,11 @@ def push_note(
     # Snapshot the on-disk bytes before the slow network call so a save
     # landing mid-upload keeps the row dirty instead of being marked synced.
     disk_before = _read_bytes_or_none(note.path)
-    # Serialize the in-memory Note rather than raw on-disk bytes. The drainer
-    # injects path-derived fields such as ``folder`` immediately before push,
-    # and Drive appData is flat, so those hints must travel in frontmatter.
-    content = note.to_markdown().encode("utf-8")
+    # Upload exactly what ``disk_before`` holds: the caller parsed ``note``
+    # earlier, and a save landing in between would otherwise be marked
+    # synced (changed_during_push compares later reads) without ever
+    # reaching Drive.
+    content = _note_upload_bytes(note, disk_before)
     record = state.get_file_state(NOTE_ENTITY_TYPE, note.id)
     name = drive_appdata_name(NOTE_ENTITY_TYPE, note.path.name, vault_root=state.vault_root)
     if record is None or not record.drive_file_id:
@@ -325,6 +326,27 @@ def _read_bytes_or_none(path: Path) -> bytes | None:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+
+
+def _note_upload_bytes(note: Note, raw: bytes | None) -> bytes:
+    """Serialize the note as stored in ``raw`` (the on-disk bytes).
+
+    The Note is re-parsed from ``raw`` so the upload matches the bytes
+    the push compares against. Identity and the path-derived ``folder``
+    hint still come from ``note``: callers force the tracked id and
+    stamp the folder, and Drive appData is flat, so the hint must travel
+    in frontmatter. Bytes that aren't UTF-8 fall back to ``note``."""
+    if raw is None:
+        return note.to_markdown().encode("utf-8")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return note.to_markdown().encode("utf-8")
+    # Same newline handling as Note.from_file (universal newlines).
+    on_disk = Note.from_text(text.replace("\r\n", "\n").replace("\r", "\n"), path=note.path)
+    on_disk.id = note.id
+    on_disk.folder = note.folder
+    return on_disk.to_markdown().encode("utf-8")
 
 
 # ----------------------------------------------------- attachments (#121)
