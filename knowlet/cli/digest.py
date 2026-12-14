@@ -201,8 +201,7 @@ def digest_run(
             )
             if report.paused:
                 console.print("[yellow]paused[/yellow] pending raw info limit reached")
-            for error in report.errors:
-                err_console.print(f"[red]{escape(error)}[/red]")
+            _exit_on_pull_errors(report.errors)
             return
     else:
         sources = [source for source in source_store.list() if source.enabled]
@@ -221,8 +220,7 @@ def digest_run(
             )
             if report.paused:
                 console.print("[yellow]paused[/yellow] pending raw info limit reached")
-            for error in report.errors:
-                err_console.print(f"[red]{escape(error)}[/red]")
+            _exit_on_pull_errors(report.errors)
             return
 
     store = TaskStore(vault.tasks_dir)
@@ -233,9 +231,15 @@ def digest_run(
     else:
         tasks = [task for task in list_digest_tasks(store) if task.enabled]
     if not tasks:
+        if source_id:
+            # An id the user typed that matches nothing is an error for
+            # scripts, not an empty run.
+            err_console.print(f"[red]digest source not found:[/red] {escape(source_id)}")
+            raise typer.Exit(code=1)
         console.print("[dim]no matching digest sources[/dim]")
         return
     llm = LLMClient(cfg.llm)
+    failed = False
     for task in tasks:
         console.print(f"[bold]running[/bold] {escape(task.name)} ({task.id[:8]}…)")
         task_report = run_task(
@@ -246,6 +250,18 @@ def digest_run(
             max_items=limit,
         )
         _render_run_report(task_report)
+        failed = failed or bool(task_report.errors)
+    if failed:
+        raise typer.Exit(code=1)
+
+
+def _exit_on_pull_errors(errors: list[str]) -> None:
+    """Print pull errors and exit 1 if there were any, so cron jobs and
+    scripts see a failed run (every source failing used to exit 0)."""
+    for error in errors:
+        err_console.print(f"[red]{escape(error)}[/red]")
+    if errors:
+        raise typer.Exit(code=1)
 
 
 @app.command("discard")

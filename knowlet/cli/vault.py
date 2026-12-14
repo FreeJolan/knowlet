@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
+from zipfile import BadZipFile
 
 import typer
 from rich.markup import escape
@@ -580,7 +582,10 @@ def vault_import(
         err_console.print(f"[red]not found:[/red] {source}")
         raise typer.Exit(code=2)
 
-    detected = mode or detect_archive_mode(source)
+    try:
+        detected = mode or detect_archive_mode(source)
+    except BadZipFile as exc:
+        _exit_bad_zip(source, exc)
     if detected not in ("restore", "merge"):
         err_console.print(f"[red]unknown mode:[/red] {detected!r}")
         raise typer.Exit(code=2)
@@ -593,7 +598,10 @@ def vault_import(
         if dest.exists() and any(dest.iterdir()):
             err_console.print(f"[red]target exists and is non-empty:[/red] {dest}")
             raise typer.Exit(code=2)
-        report = restore_archive(archive_path=source, target_dir=dest, dry_run=dry_run)
+        try:
+            report = restore_archive(archive_path=source, target_dir=dest, dry_run=dry_run)
+        except BadZipFile as exc:
+            _exit_bad_zip(source, exc)
         verb = "would restore" if dry_run else "restored"
         console.print(
             f"[green]{verb}[/green] {report.notes_created} note(s) + "
@@ -601,8 +609,9 @@ def vault_import(
             f"[bold]{report.target_path}[/bold]"
         )
         if not dry_run:
+            vault_env = shlex.quote(str(report.target_path))
             console.print(
-                f"[dim]· run `knowlet --vault {report.target_path} reindex` to build "
+                f"[dim]· run `KNOWLET_VAULT={escape(vault_env)} knowlet reindex` to build "
                 "the index for the restored vault[/dim]",
             )
         return
@@ -649,6 +658,14 @@ def vault_import(
         # up by the next web session's untracked sweep.
         mark_dirty(vault.root, report.created_note_ids)
         console.print("[dim]· run `knowlet reindex` to surface the new notes in search[/dim]")
+
+
+def _exit_bad_zip(source: Path, exc: BadZipFile) -> NoReturn:
+    err_console.print(
+        f"[red]not a readable .zip archive (truncated or corrupt):[/red] "
+        f"{escape(str(source))} — {escape(str(exc))}"
+    )
+    raise typer.Exit(code=2) from exc
 
 
 def shutil_rmtree_safe(path: Path) -> None:

@@ -540,3 +540,63 @@ def test_editor_with_arguments_runs_for_every_edit_command(tmp_path, monkeypatch
 
     edited = open_in_editor(SedimentDraft(title="S", tags=[], body="body"))
     assert "EDITED" in edited.body
+
+
+# --------------------------------------------------------------- CLI-12 digest / import
+
+
+def test_digest_run_unknown_id_exits_nonzero(tmp_path, monkeypatch):
+    _ready_vault(tmp_path, monkeypatch)
+
+    result = runner.invoke(app, ["digest", "run", "nosuchsource"])
+
+    assert result.exit_code != 0, result.output
+
+
+def test_digest_run_exits_nonzero_when_sources_fail(tmp_path, monkeypatch):
+    import knowlet.cli.digest as digest_cli
+    from knowlet.core.digest_pull import DigestPullReport
+    from knowlet.core.digest_sources import DigestSource, DigestSourceStore
+
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    source = DigestSource(name="feed", kind="rss", url="https://example.com/feed")
+    DigestSourceStore(vault.digest_sources_dir).save(source)
+
+    def _failing_pull(**_kwargs: Any) -> DigestPullReport:
+        return DigestPullReport(
+            started_at="s",
+            finished_at="f",
+            source_ids=[source.id],
+            errors=["feed: fetch failed [/x]"],
+        )
+
+    monkeypatch.setattr(digest_cli, "pull_digest_sources", _failing_pull)
+
+    for argv in (["digest", "run"], ["digest", "run", source.id]):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 1, (argv, result.output, result.exception)
+        assert "fetch failed [/x]" in result.output
+
+
+def test_vault_import_restore_hint_and_truncated_zip(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path / "src", monkeypatch)
+    _write_and_index(vault, Note(id=new_id(), title="Exported", body="e"))
+    archive = tmp_path / "export.zip"
+    assert runner.invoke(app, ["vault", "export", str(archive)]).exit_code == 0
+    with zipfile.ZipFile(archive) as zf:
+        assert "MANIFEST.json" in zf.namelist()
+
+    result = runner.invoke(
+        app, ["vault", "import", str(archive), "--target", str(tmp_path / "dst")]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    flat = "".join(result.output.split())
+    assert "--vault" not in flat
+    assert "KNOWLET_VAULT=" in flat
+
+    truncated = tmp_path / "truncated.zip"
+    truncated.write_bytes(archive.read_bytes()[: archive.stat().st_size // 2])
+    result = runner.invoke(app, ["vault", "import", str(truncated)])
+    assert result.exit_code == 2, (result.output, result.exception)
+    _no_traceback(result)
+    assert "zip" in result.output.lower()
