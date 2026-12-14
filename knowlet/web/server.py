@@ -2996,10 +2996,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 cs_path = None
         else:
             cs_path = None
-        tok_path = credentials_path(
-            vault.root,
-            getattr(config.sync, "token_path", "") or None,
-        )
+        # Same resolution as every other sync route (it reads
+        # ``sync.token_path`` itself), so connect / disconnect never
+        # target a different file than the drainer and status checks.
+        tok_path = credentials_path(vault.root)
         return cs_path, tok_path
 
     # ---------------- sync mode (#107b → Sync v2) -----------------

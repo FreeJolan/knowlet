@@ -20,14 +20,13 @@ Each test locks the fix for one finding of the 2026-12 sync audit:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from knowlet.core.backups import BackupStore
-from knowlet.core.sync.files import DriveFile, DriveFileBrief, RemoteVersionMismatchError
+from knowlet.core.sync.files import DriveFileBrief
 from knowlet.core.sync.push import drive_appdata_name
 from knowlet.core.sync.restore import restore_vault_from_drive
 from knowlet.core.sync.state import FileState, SyncStateStore

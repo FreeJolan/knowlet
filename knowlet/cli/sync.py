@@ -86,7 +86,9 @@ def _resolve_paths(vault_root: Path, sync_cfg: object) -> tuple[Path | None, Pat
             cs_path = vault_root / cs_path
     else:
         cs_path = None
-    tok_path = credentials_path(vault_root, getattr(sync_cfg, "token_path", "") or None)
+    # credentials_path reads ``sync.token_path`` itself, like the web
+    # server and the drainer do.
+    tok_path = credentials_path(vault_root)
     return cs_path, tok_path
 
 

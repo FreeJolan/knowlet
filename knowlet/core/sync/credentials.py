@@ -66,16 +66,34 @@ def credentials_path(vault_root: Path, configured: str | None = None) -> Path:
     """Resolve where the cred file lives.
 
     Resolution order:
-      1. Explicit ``configured`` arg (typically ``config.sync.token_path``).
-         Absolute paths used as-is; relative paths resolve under vault_root.
-      2. Default: ``<vault>/.knowlet/sync_credentials.json``.
+      1. Explicit ``configured`` arg.
+      2. The vault config's ``sync.token_path``.
+      3. Default: ``<vault>/.knowlet/sync_credentials.json``.
+    Absolute paths are used as-is; relative paths resolve under vault_root.
+
+    Every caller (connect, disconnect, drainer, preflight, status, CLI)
+    goes through here with just the vault root, so a custom
+    ``token_path`` can't leave half of them looking at another file.
     """
+    if configured is None:
+        configured = _configured_token_path(vault_root)
     if configured:
         p = Path(configured).expanduser()
         if not p.is_absolute():
             p = vault_root / p
         return p
     return vault_root / ".knowlet" / "sync_credentials.json"
+
+
+def _configured_token_path(vault_root: Path) -> str | None:
+    """``sync.token_path`` from the vault config, or None when unset or
+    the config can't be read (callers then use the default location)."""
+    from knowlet.config import load_config
+
+    try:
+        return load_config(vault_root).sync.token_path or None
+    except Exception:
+        return None
 
 
 def load_credentials(path: Path) -> SyncCredentials | None:
