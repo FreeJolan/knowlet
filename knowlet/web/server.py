@@ -164,6 +164,11 @@ class ResolveMergeRequest(BaseModel):
     (closure-defined BaseModels regress to that, learned in 5.D)."""
 
     merged_text: str
+    # ``current_drive_revision`` from the conflict bundle the merge was
+    # built from. When sent, the push is conditional on it and a remote
+    # edit made while the merge editor was open answers 409 (re-open the
+    # merge) instead of being overwritten. Optional for older clients.
+    current_drive_revision: str | None = None
 
 
 class DevSeedConflictRequest(BaseModel):
@@ -2044,8 +2049,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             load_credentials,
         )
         from knowlet.core.sync.drive_client import DriveClient
-        from knowlet.core.sync.files import download_file
-        from knowlet.core.sync.frontmatter_merge import merge_notes
+        from knowlet.core.sync.files import RemoteVersionMismatchError, download_file
+        from knowlet.core.sync.frontmatter_merge import merge_notes, merge_updated_at
         from knowlet.core.sync.push import resolve_with_merge
         from knowlet.core.sync.state import SyncStateStore
         from knowlet.core.sync.status import DEV_FAKE_DRIVE_FILE_ID
@@ -2101,6 +2106,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 # corrupted-frontmatter sides synthesize fresh ULIDs;
                 # the canonical handle is whatever the user clicked.
                 merged_note.id = note_id
+                merged_note.updated_at = merge_updated_at(mine_note, theirs_note)
                 merged_bytes = merged_note.to_markdown().encode("utf-8")
                 tmp = local_path.with_suffix(local_path.suffix + ".tmp")
                 tmp.write_bytes(merged_bytes)
@@ -2141,6 +2147,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 merged_body=body.merged_text,
             )
             merged_note.id = note_id
+            # The merge is a new edit: an editor still holding the
+            # pre-merge text must get a 409 on its next save rather than
+            # silently overwrite the merge.
+            merged_note.updated_at = merge_updated_at(mine_note, theirs_note)
             merged_bytes = merged_note.to_markdown().encode("utf-8")
             try:
                 result = resolve_with_merge(
@@ -2150,7 +2160,16 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     drive_file_id=record.drive_file_id,
                     local_path=local_path,
                     merged_bytes=merged_bytes,
+                    expected_revision=body.current_drive_revision,
                 )
+            except RemoteVersionMismatchError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "the note changed on another device while you were merging; "
+                        "re-open the merge to include that change"
+                    ),
+                ) from exc
             except Exception as exc:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,

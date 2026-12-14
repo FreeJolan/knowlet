@@ -166,7 +166,18 @@ export function ConflictMergeView({
   const saveMut = useMutation({
     mutationFn: () => {
       if (!noteId) throw new Error("no noteId");
-      return resolveMerge(noteId, merged);
+      return resolveMerge(
+        noteId,
+        merged,
+        bundleQ.data?.current_drive_revision ?? null,
+      );
+    },
+    onError: (err) => {
+      // 409: the note changed on Drive while this merge was open. Load
+      // a fresh bundle so the user merges against the newer remote.
+      if ((err as { status?: number } | undefined)?.status === 409) {
+        setOpenEpoch((n) => n + 1);
+      }
     },
     onSuccess: () => {
       void qc.invalidateQueries({

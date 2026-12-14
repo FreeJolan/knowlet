@@ -379,3 +379,130 @@ def test_preflight_pull_of_clean_vault_file_backs_up_local_copy(
         entity_type=CARD_ENTITY_TYPE, entity_id="01CARD.json"
     )
     assert [b.path.read_bytes() for b in backups] == [b'{"front": "local v1"}']
+
+
+# ------------------------------------------------------------------
+# SYNC-5 — resolve-merge is conditional and bumps updated_at
+# ------------------------------------------------------------------
+
+
+class _MergeDrive:
+    """Drive file behind the merge endpoints: bytes + head revision."""
+
+    def __init__(self, body: bytes, rev: str) -> None:
+        self.body = body
+        self.rev = rev
+        self.writes: list[bytes] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from knowlet.core.sync.files import DriveFile, RemoteVersionMismatchError
+
+        def meta(file_id: str) -> DriveFile:
+            return DriveFile(
+                id=file_id,
+                name="n.md",
+                mime_type="text/markdown",
+                modified_time="2026-12-01T00:00:00.000Z",
+                head_revision_id=self.rev,
+            )
+
+        def write(file_id: str, content: bytes) -> DriveFile:
+            self.writes.append(content)
+            self.body = content
+            self.rev = f"rev-merged-{len(self.writes)}"
+            return meta(file_id)
+
+        def conditional(
+            _s: Any, *, file_id: str, content: bytes, expected_revision: str, **_kw: Any
+        ) -> DriveFile:
+            if expected_revision != self.rev:
+                raise RemoteVersionMismatchError(
+                    file_id=file_id, expected_revision=expected_revision, actual_revision=self.rev
+                )
+            return write(file_id, content)
+
+        monkeypatch.setattr(
+            "knowlet.core.sync.drive_client.DriveClient.service", lambda _self: object()
+        )
+        monkeypatch.setattr("knowlet.core.sync.files.download_file", lambda _s, _fid: self.body)
+        monkeypatch.setattr("knowlet.core.sync.files.get_file_metadata", lambda _s, fid: meta(fid))
+        monkeypatch.setattr("knowlet.core.sync.push.update_file_conditional", conditional)
+        monkeypatch.setattr(
+            "knowlet.core.sync.push.force_overwrite",
+            lambda _s, *, file_id, content, **_kw: write(file_id, content),
+        )
+
+
+def _merge_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, Any, Any, Any]:
+    from knowlet.core.note import Note
+
+    app, client, v = _app(tmp_path)
+    _connect(v)
+    note = _seed_note(app, title="Plan", body="mine")
+    theirs = Note(id=note.id, title="Plan", body="theirs", created_at=note.created_at)
+    drive = _MergeDrive(theirs.to_markdown().encode("utf-8"), "rev-2")
+    drive.install(monkeypatch)
+    _track(v, "note", note.id, drive_file_id="DRIVE-N", etag="rev-1", dirty=True)
+    return app, client, v, (note, drive)
+
+
+def test_resolve_merge_refuses_when_remote_moved_while_merging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.note import Note
+
+    _app_obj, client, v, (note, drive) = _merge_setup(monkeypatch, tmp_path)
+    bundle = client.get(f"/api/sync/conflict-bundle/{note.id}").json()
+    assert bundle["current_drive_revision"] == "rev-2"
+    # Another device edits the note while the merge editor is open.
+    newer = Note(id=note.id, title="Plan", body="theirs, edited again")
+    drive.body = newer.to_markdown().encode("utf-8")
+    drive.rev = "rev-3"
+    path = v.notes_dir / f"{note.id}.md"
+    local_before = path.read_bytes()
+
+    r = client.post(
+        f"/api/sync/resolve-merge/{note.id}",
+        json={
+            "merged_text": "mine + theirs",
+            "current_drive_revision": bundle["current_drive_revision"],
+        },
+    )
+
+    assert r.status_code == 409, r.text
+    assert drive.writes == [], "the newer remote edit must not be overwritten"
+    assert path.read_bytes() == local_before
+
+
+def test_resolve_merge_bumps_updated_at_so_stale_editor_saves_conflict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _app_obj, client, v, (note, drive) = _merge_setup(monkeypatch, tmp_path)
+    editor = client.get(f"/api/notes/{note.id}").json()
+    bundle = client.get(f"/api/sync/conflict-bundle/{note.id}").json()
+
+    r = client.post(
+        f"/api/sync/resolve-merge/{note.id}",
+        json={
+            "merged_text": "mine + theirs",
+            "current_drive_revision": bundle["current_drive_revision"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert drive.writes, "the merge must reach Drive"
+
+    merged = client.get(f"/api/notes/{note.id}").json()
+    assert merged["body"].strip() == "mine + theirs"
+    assert merged["updated_at"] != editor["updated_at"]
+    # The editor still holds the pre-merge text and its old base.
+    r = client.put(
+        f"/api/notes/{note.id}",
+        json={
+            "title": editor["title"],
+            "tags": [],
+            "body": editor["body"] + " typed",
+            "base_updated_at": editor["updated_at"],
+        },
+    )
+    assert r.status_code == 409
+    assert "mine + theirs" in (v.notes_dir / f"{note.id}.md").read_text(encoding="utf-8")

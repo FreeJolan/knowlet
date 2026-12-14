@@ -832,11 +832,18 @@ def resolve_with_merge(
     drive_file_id: str,
     local_path: Path,
     merged_bytes: bytes,
+    expected_revision: str | None = None,
 ) -> PushResult:
     """User manually merged local + remote in the merge editor (S5).
     Write the merged bytes atomically to ``local_path`` and force-push
     them to Drive — both halves of the conflict are now obsolete, the
     merge IS the new truth.
+
+    ``expected_revision`` is the Drive revision the merge was built
+    from. When given, the upload is conditional on it and raises
+    ``RemoteVersionMismatchError`` (nothing written locally) if Drive
+    moved while the merge editor was open, so that newer remote edit is
+    merged too instead of being overwritten.
 
     "Force" because we've already shown the user both versions; this
     is the explicit "I have looked at both and chosen this synthesis"
@@ -851,11 +858,19 @@ def resolve_with_merge(
     """
     import os
 
-    df = force_overwrite(
-        service,
-        file_id=drive_file_id,
-        content=merged_bytes,
-    )
+    if expected_revision is not None:
+        df = update_file_conditional(
+            service,
+            file_id=drive_file_id,
+            content=merged_bytes,
+            expected_revision=expected_revision,
+        )
+    else:
+        df = force_overwrite(
+            service,
+            file_id=drive_file_id,
+            content=merged_bytes,
+        )
     local_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = local_path.with_suffix(local_path.suffix + ".tmp")
     tmp.write_bytes(merged_bytes)
