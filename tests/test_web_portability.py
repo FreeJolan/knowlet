@@ -47,6 +47,18 @@ def test_export_endpoint_returns_zip(tmp_path: Path) -> None:
     assert len(md) == 2
 
 
+def test_export_endpoint_scrubs_api_keys(tmp_path: Path) -> None:
+    client, v = _client(tmp_path)
+    cfg = KnowletConfig()
+    cfg.llm.api_key = "sk-web-export-secret"
+    save_config(v.root, cfg)
+    r = client.get("/api/vault/export")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content), "r") as zf:
+        leaked = [n for n in zf.namelist() if b"sk-web-export-secret" in zf.read(n)]
+    assert leaked == []
+
+
 def test_import_preview_for_merge_zip(tmp_path: Path) -> None:
     client, _v = _client(tmp_path)
     # Build a "merge" zip (plain markdown, no MANIFEST).

@@ -9,11 +9,13 @@ test_web_portability.py.
 from __future__ import annotations
 
 import json
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from knowlet.config import KnowletConfig, save_config
 from knowlet.core.note import Note, new_id
 from knowlet.core.portability import (
     MANIFEST_FILENAME,
@@ -170,6 +172,52 @@ def test_restore_rejects_non_knowlet_zip(tmp_path: Path) -> None:
             target_dir=tmp_path / "out",
             dry_run=False,
         )
+
+
+# ----------------------------------------------------- secrets
+
+
+def _vault_with_secret_config(tmp_path: Path) -> Vault:
+    v = _seeded_vault(tmp_path)
+    cfg = KnowletConfig()
+    cfg.llm.api_key = "sk-llm-secret"
+    cfg.llm.model = "keep-this-model"
+    cfg.web_search.brave_api_key = "brave-secret"
+    cfg.web_search.tavily_api_key = "tavily-secret"
+    # No sync snapshot: the seeded fake sync_credentials.json isn't loadable.
+    save_config(v.root, cfg, sync_snapshot=False)
+    return v
+
+
+def test_export_keeps_api_keys_out_of_the_archive(tmp_path: Path) -> None:
+    # The archive is a plain 0644 file users share as a backup; the
+    # plaintext keys in config.toml must not ride along.
+    v = _vault_with_secret_config(tmp_path)
+    archive = tmp_path / "vault.zip"
+    build_export_archive(vault_root=v.root, output_path=archive)
+    with zipfile.ZipFile(archive, "r") as zf:
+        blobs = {n: zf.read(n) for n in zf.namelist()}
+    for name, data in blobs.items():
+        for secret in (b"sk-llm-secret", b"brave-secret", b"tavily-secret"):
+            assert secret not in data, f"{secret!r} leaked via {name}"
+    # The non-secret settings still travel so a restore keeps them.
+    restored = tomllib.loads(blobs[".knowlet/config.toml"].decode("utf-8"))
+    assert restored["llm"]["model"] == "keep-this-model"
+    assert "api_key" not in restored["llm"]
+
+
+def test_restore_makes_config_owner_only(tmp_path: Path) -> None:
+    # Archives made before the scrub still carry keys: whatever lands
+    # in the restored config.toml must not be world-readable.
+    archive = tmp_path / "old-export.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(MANIFEST_FILENAME, '{"schema_version": 1}')
+        zf.writestr(".knowlet/config.toml", '[llm]\napi_key = "sk-old"\n')
+        zf.writestr("notes/a.md", "# a\n")
+    target = tmp_path / "restored"
+    restore_archive(archive_path=archive, target_dir=target, dry_run=False)
+    mode = (target / ".knowlet" / "config.toml").stat().st_mode & 0o777
+    assert mode == 0o600, oct(mode)
 
 
 # ----------------------------------------------------- merge

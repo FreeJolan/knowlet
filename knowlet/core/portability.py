@@ -7,7 +7,8 @@ Two directions over the same `.zip` envelope:
   describing the snapshot, then zip the whole tree to a target path.
   Excludes generated / sensitive / recursive paths (index.sqlite,
   sync_credentials.json, snapshots/, backups/) and dot entries under
-  ``notes/`` (``.trash/`` — deleted notes don't travel).
+  ``notes/`` (``.trash/`` — deleted notes don't travel). config.toml
+  travels without its API keys.
 - **Import**: peek at the archive (or directory) to decide between
   two modes:
 
@@ -29,6 +30,8 @@ HTTP layer) can render dry-run plans + post-run summaries identically.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import shutil
 import zipfile
@@ -39,8 +42,11 @@ from pathlib import Path
 from typing import Literal
 
 from knowlet import __version__
+from knowlet.config import CONFIG_FILENAME, load_config, scrubbed_config_toml
 from knowlet.core.note import Note, is_safe_note_id, new_id
 from knowlet.core.vault import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 # Paths inside the vault that we ALWAYS skip when exporting.
 # ``index.sqlite`` is fully derivable from notes/ via reindex.
@@ -241,7 +247,22 @@ def _write_dotknowlet_to_zip(zf: zipfile.ZipFile, dotk: Path) -> None:
         rel = p.relative_to(dotk)
         if rel.parts and rel.parts[0] in EXPORT_EXCLUDE_DOTKNOWLET_SUBDIRS:
             continue
+        if rel == Path(CONFIG_FILENAME):
+            _write_scrubbed_config_to_zip(zf, dotk.parent)
+            continue
         zf.write(p, arcname=f".knowlet/{rel.as_posix()}")
+
+
+def _write_scrubbed_config_to_zip(zf: zipfile.ZipFile, vault_root: Path) -> None:
+    """config.toml holds plaintext API keys and the archive is a plain
+    shareable file, so it carries the sync snapshot's scrubbed view
+    instead. A config we can't parse is left out, never copied raw."""
+    try:
+        text = scrubbed_config_toml(load_config(vault_root))
+    except Exception:
+        logger.warning("export: config.toml unreadable; leaving it out", exc_info=True)
+        return
+    zf.writestr(f".knowlet/{CONFIG_FILENAME}", text)
 
 
 # ----------------------------------------------------- import: detect
@@ -314,6 +335,12 @@ def restore_archive(
         # Drop the MANIFEST at archive root — it stays in the new
         # vault so a later round-trip preserves provenance.
         # (Already extracted by extractall.)
+    # extractall applies the umask (0644). Archives exported before
+    # the config scrub still carry API keys: keep config.toml owner-
+    # only, like save_config does.
+    restored_cfg = target_dir / ".knowlet" / CONFIG_FILENAME
+    if restored_cfg.is_file():
+        os.chmod(restored_cfg, 0o600)
     return ImportReport(
         mode="restore",
         target_path=target_dir,

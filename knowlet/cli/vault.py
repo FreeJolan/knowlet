@@ -489,7 +489,8 @@ def vault_export(
     (config.toml, quick-actions.toml, favorites.json, events.sqlite)
     plus a MANIFEST.json. The index, sync credentials, on-disk
     snapshots, and per-file backups are NOT included (regeneratable
-    / sensitive / recursive).
+    / sensitive / recursive), and config.toml is written without its
+    API keys — re-enter them after a restore.
     """
     from datetime import datetime as _dt
 

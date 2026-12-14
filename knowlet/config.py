@@ -206,6 +206,13 @@ def _checked_toml_from_payload(payload: dict[str, Any]) -> str:
     return text
 
 
+def scrubbed_config_toml(cfg: KnowletConfig) -> str:
+    """``config.toml`` text without secrets or device-local paths (the
+    sync snapshot's rules) — the form that may leave this machine, e.g.
+    inside a vault export archive."""
+    return _checked_toml_from_payload(_scrub_config_for_sync(cfg))
+
+
 def write_synced_config_snapshot(vault: Path, cfg: KnowletConfig) -> Path:
     p = synced_config_snapshot_path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
