@@ -20,6 +20,7 @@ Each test locks the fix for one finding of the 2026-12 sync audit:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -270,3 +271,303 @@ def test_drainer_save_between_lookup_and_upload_is_not_lost(
     assert len(uploaded) == 1
     if b"version 2" not in uploaded[0]:
         assert row.dirty is True, "v2 was never uploaded but the row was marked synced"
+
+
+# ------------------------------------------------------------------
+# in-memory Drive for the push module
+# ------------------------------------------------------------------
+
+
+class _PushDrive:
+    """Fake appData behind the Drive helpers ``push.py`` imports.
+
+    ``files``: ``file_id -> [name, bytes, head_revision, modified_time]``."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, list[Any]] = {}
+        self.uploads: list[str] = []
+        self.updates: list[str] = []
+        self._n = 0
+
+    def put(self, file_id: str, name: str, body: bytes, rev: str, modified: str) -> None:
+        self.files[file_id] = [name, body, rev, modified]
+
+    def meta(self, file_id: str) -> Any:
+        from knowlet.core.sync.files import DriveFile
+
+        name, _body, rev, modified = self.files[file_id]
+        return DriveFile(
+            id=file_id, name=name, mime_type="", modified_time=modified, head_revision_id=rev
+        )
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from knowlet.core.sync.files import RemoteVersionMismatchError
+
+        def _upload(_s: Any, *, name: str, content: bytes, **_kw: Any) -> Any:
+            self._n += 1
+            fid = f"DRIVE-NEW-{self._n}"
+            self.put(fid, name, content, f"rev-up-{self._n}", "2026-12-01T00:00:00.000Z")
+            self.uploads.append(fid)
+            return self.meta(fid)
+
+        def _update(
+            _s: Any, *, file_id: str, content: bytes, expected_revision: str, **_kw: Any
+        ) -> Any:
+            rev = self.files[file_id][2]
+            if rev != expected_revision:
+                raise RemoteVersionMismatchError(
+                    file_id=file_id, expected_revision=expected_revision, actual_revision=rev
+                )
+            self._n += 1
+            self.files[file_id][1] = content
+            self.files[file_id][2] = f"rev-up-{self._n}"
+            self.updates.append(file_id)
+            return self.meta(file_id)
+
+        def _by_name(_s: Any, name: str) -> list[Any]:
+            return [self.meta(fid) for fid, f in self.files.items() if f[0] == name]
+
+        monkeypatch.setattr("knowlet.core.sync.push.upload_new_file", _upload)
+        monkeypatch.setattr("knowlet.core.sync.push.update_file_conditional", _update)
+        monkeypatch.setattr(
+            "knowlet.core.sync.push.get_file_metadata", lambda _s, fid: self.meta(fid)
+        )
+        monkeypatch.setattr(
+            "knowlet.core.sync.push.download_file", lambda _s, fid: self.files[fid][1]
+        )
+        monkeypatch.setattr("knowlet.core.sync.push.find_appdata_files_by_name", _by_name)
+
+
+def _card(vault: Vault, body: str, *, mtime: float | None = None) -> Path:
+    path = vault.cards_dir / "01CARD.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def _backups(vault: Vault, entity_type: str, entity_id: str) -> list[bytes]:
+    return [
+        e.path.read_bytes()
+        for e in BackupStore(vault.root).list_backups(entity_type=entity_type, entity_id=entity_id)
+    ]
+
+
+# ------------------------------------------------------------------
+# SYNC-2 — a vault-file divergence settles instead of retrying forever
+# ------------------------------------------------------------------
+
+
+def test_vault_file_divergence_local_newer_wins_and_backs_up_remote(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import push_vault_file
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    vault = _vault(tmp_path)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    name = drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=vault.root)
+    # Device A reviewed the card first (rev-2); this device reviewed it later.
+    drive.put("DRIVE-CARD", name, b'{"reviewed_on": "A"}', "rev-2", "2020-01-01T00:00:00.000Z")
+    path = _card(vault, '{"reviewed_on": "B"}')
+    _upsert(
+        vault.root,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD",
+        etag="rev-1",
+        dirty=True,
+    )
+    store = SyncStateStore(vault.root)
+    try:
+        result = push_vault_file(
+            service=object(),
+            state=store,
+            entity_type=CARD_ENTITY_TYPE,
+            entity_id="01CARD.json",
+            path=path,
+        )
+    finally:
+        store.close()
+
+    assert result.pulled_remote is False
+    assert drive.files["DRIVE-CARD"][1] == b'{"reviewed_on": "B"}'
+    assert _backups(vault, CARD_ENTITY_TYPE, "01CARD.json") == [b'{"reviewed_on": "A"}']
+    row = _row(vault.root, CARD_ENTITY_TYPE, "01CARD.json")
+    assert row is not None and row.dirty is False
+    assert row.last_known_etag == drive.files["DRIVE-CARD"][2]
+
+
+def test_vault_file_divergence_remote_newer_wins_and_backs_up_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import push_vault_file
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    vault = _vault(tmp_path)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    name = drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=vault.root)
+    drive.put("DRIVE-CARD", name, b'{"reviewed_on": "A"}', "rev-2", "2030-01-01T00:00:00.000Z")
+    path = _card(vault, '{"reviewed_on": "B"}', mtime=1_600_000_000)
+    _upsert(
+        vault.root,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD",
+        etag="rev-1",
+        dirty=True,
+    )
+    store = SyncStateStore(vault.root)
+    try:
+        result = push_vault_file(
+            service=object(),
+            state=store,
+            entity_type=CARD_ENTITY_TYPE,
+            entity_id="01CARD.json",
+            path=path,
+        )
+    finally:
+        store.close()
+
+    assert result.pulled_remote is True
+    assert path.read_bytes() == b'{"reviewed_on": "A"}'
+    assert drive.updates == []
+    assert _backups(vault, CARD_ENTITY_TYPE, "01CARD.json") == [b'{"reviewed_on": "B"}']
+    row = _row(vault.root, CARD_ENTITY_TYPE, "01CARD.json")
+    assert row is not None and row.dirty is False and row.last_known_etag == "rev-2"
+
+
+def test_drainer_settles_vault_file_divergence_without_retrying(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.drainer import PushDrainer
+    from knowlet.core.sync.tracked_files import CARD_ENTITY_TYPE
+
+    vault = _vault(tmp_path)
+    _seed_creds(vault.root)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    monkeypatch.setattr(
+        "knowlet.core.sync.drive_client.DriveClient.service", lambda _self: object()
+    )
+    name = drive_appdata_name(CARD_ENTITY_TYPE, "01CARD.json", vault_root=vault.root)
+    drive.put("DRIVE-CARD", name, b'{"reviewed_on": "A"}', "rev-2", "2030-01-01T00:00:00.000Z")
+    path = _card(vault, '{"reviewed_on": "B"}', mtime=1_600_000_000)
+    _upsert(
+        vault.root,
+        entity_type=CARD_ENTITY_TYPE,
+        entity_id="01CARD.json",
+        drive_file_id="DRIVE-CARD",
+        etag="rev-1",
+        dirty=True,
+    )
+    pulled: list[tuple[str, str]] = []
+    drainer = PushDrainer(
+        vault_root=vault.root,
+        note_lookup=lambda _id: None,
+        synced_file_lookup=lambda _t, _i: path,
+        on_file_pulled=lambda t, i, _p: pulled.append((t, i)),
+    )
+
+    drainer.tick_once()
+
+    assert drainer.failures == {}
+    assert pulled == [(CARD_ENTITY_TYPE, "01CARD.json")]
+    row = _row(vault.root, CARD_ENTITY_TYPE, "01CARD.json")
+    assert row is not None and row.dirty is False
+
+
+# ------------------------------------------------------------------
+# SYNC-3 — first push reuses a same-name Drive copy instead of forking
+# ------------------------------------------------------------------
+
+
+def test_first_push_vault_file_adopts_identical_same_name_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import push_vault_file
+    from knowlet.core.sync.tracked_files import FAVORITES_ENTITY_TYPE
+
+    vault = _vault(tmp_path)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    path = vault.state_dir / "favorites.json"
+    path.write_text('{"ids": ["n1"]}', encoding="utf-8")
+    name = drive_appdata_name(FAVORITES_ENTITY_TYPE, "favorites.json", vault_root=vault.root)
+    drive.put("DRIVE-FAV", name, b'{"ids": ["n1"]}', "rev-7", "2026-01-01T00:00:00.000Z")
+    store = SyncStateStore(vault.root)
+    try:
+        push_vault_file(
+            service=object(),
+            state=store,
+            entity_type=FAVORITES_ENTITY_TYPE,
+            entity_id="favorites.json",
+            path=path,
+        )
+    finally:
+        store.close()
+
+    assert drive.uploads == [], "a same-name copy already exists; uploading forks it"
+    row = _row(vault.root, FAVORITES_ENTITY_TYPE, "favorites.json")
+    assert row is not None
+    assert (row.drive_file_id, row.last_known_etag, row.dirty) == ("DRIVE-FAV", "rev-7", False)
+
+
+def test_first_push_vault_file_settles_divergent_same_name_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import push_vault_file
+    from knowlet.core.sync.tracked_files import FAVORITES_ENTITY_TYPE
+
+    vault = _vault(tmp_path)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    path = vault.state_dir / "favorites.json"
+    path.write_text('{"ids": ["mine"]}', encoding="utf-8")
+    name = drive_appdata_name(FAVORITES_ENTITY_TYPE, "favorites.json", vault_root=vault.root)
+    drive.put("DRIVE-FAV", name, b'{"ids": ["theirs"]}', "rev-7", "2020-01-01T00:00:00.000Z")
+    store = SyncStateStore(vault.root)
+    try:
+        push_vault_file(
+            service=object(),
+            state=store,
+            entity_type=FAVORITES_ENTITY_TYPE,
+            entity_id="favorites.json",
+            path=path,
+        )
+    finally:
+        store.close()
+
+    assert drive.uploads == []
+    assert list(drive.files) == ["DRIVE-FAV"]
+    assert drive.files["DRIVE-FAV"][1] == b'{"ids": ["mine"]}'
+    assert _backups(vault, FAVORITES_ENTITY_TYPE, "favorites.json") == [b'{"ids": ["theirs"]}']
+    row = _row(vault.root, FAVORITES_ENTITY_TYPE, "favorites.json")
+    assert row is not None and row.drive_file_id == "DRIVE-FAV" and row.dirty is False
+
+
+def test_first_push_attachment_adopts_existing_same_name_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from knowlet.core.sync.push import ATTACHMENT_ENTITY_TYPE, push_attachment
+
+    vault = _vault(tmp_path)
+    drive = _PushDrive()
+    drive.install(monkeypatch)
+    vault.attachments_dir.mkdir(parents=True, exist_ok=True)
+    path = vault.attachments_dir / "01ATT.png"
+    path.write_bytes(b"\x89PNG-bytes")
+    name = drive_appdata_name(ATTACHMENT_ENTITY_TYPE, "01ATT.png", vault_root=vault.root)
+    drive.put("DRIVE-ATT", name, b"\x89PNG-bytes", "rev-a", "2026-01-01T00:00:00.000Z")
+    store = SyncStateStore(vault.root)
+    try:
+        push_attachment(service=object(), state=store, filename="01ATT.png", path=path)
+    finally:
+        store.close()
+
+    assert drive.uploads == []
+    row = _row(vault.root, ATTACHMENT_ENTITY_TYPE, "01ATT.png")
+    assert row is not None and row.drive_file_id == "DRIVE-ATT" and row.dirty is False

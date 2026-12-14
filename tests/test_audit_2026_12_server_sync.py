@@ -225,3 +225,23 @@ def test_preflight_persists_cursor_captured_before_the_scan(
     # The change that landed after the listing (clock 0 -> 1) was not
     # reconciled by this scan, so the next probe must still see it.
     assert cursor == "tok-0"
+
+
+def test_drainer_pulled_config_snapshot_refreshes_live_settings(tmp_path: Path) -> None:
+    """SYNC-2 — when a push settles in favor of Drive's settings snapshot,
+    the running server picks the pulled values up."""
+    from knowlet.config import config_path
+    from knowlet.core.sync.tracked_files import CONFIG_SNAPSHOT_ENTITY_TYPE
+
+    app, _client, v = _app(tmp_path)
+    runtime = app.state.web_state.runtime
+    text = config_path(v.root).read_text(encoding="utf-8")
+    config_path(v.root).write_text(
+        text.replace('model = "gpt-5.5"', 'model = "pulled-model"'), encoding="utf-8"
+    )
+
+    app.state.web_state.push_drainer.on_file_pulled(
+        CONFIG_SNAPSHOT_ENTITY_TYPE, "config-public.toml", v.root / "unused"
+    )
+
+    assert runtime.llm.cfg.model == "pulled-model"

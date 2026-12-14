@@ -3283,6 +3283,20 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             for name in type(source).model_fields:
                 setattr(target, name, getattr(source, name))
 
+    def _refresh_after_vault_file_pulled(entity_type: str, target: Path) -> None:
+        """Drive bytes just replaced a local vault file: refresh what the
+        running server cached from it (live settings, chat profile)."""
+        from knowlet.core.sync.tracked_files import CONFIG_SNAPSHOT_ENTITY_TYPE
+
+        if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
+            # config.toml was re-derived from the pulled snapshot.
+            with suppress(Exception):
+                _update_config_in_place(config, load_config(vault.root))
+        runtime = state.runtime
+        if runtime is not None and target == runtime.vault.profile_path:
+            with suppress(Exception):
+                runtime.user_profile = read_profile(runtime.vault.profile_path)
+
     def _materialize_drive_file(drive_file_id: str, brief: Any) -> str | None:
         """#119 — pull a Drive file we've never seen, place it in
         the local vault, write the sync_state row + index. Returns
@@ -3334,12 +3348,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
                 from knowlet.config import apply_synced_config_snapshot
 
-                fresh = apply_synced_config_snapshot(vault.root)
-                if fresh is not None:
-                    _update_config_in_place(config, fresh)
-            if target == runtime.vault.profile_path:
-                with suppress(Exception):
-                    runtime.user_profile = read_profile(runtime.vault.profile_path)
+                apply_synced_config_snapshot(vault.root)
+            _refresh_after_vault_file_pulled(entity_type, target)
             store = SyncStateStore(vault.root)
             try:
                 store.upsert_file_state(
@@ -3602,6 +3612,9 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         synced_file_lookup=_drainer_synced_file_lookup,
         on_conflict=_drainer_on_conflict,
         on_synced=_drop_from_preflight,
+        on_file_pulled=lambda entity_type, _entity_id, path: _refresh_after_vault_file_pulled(
+            entity_type, path
+        ),
         untracked_sweep=_drainer_untracked_sweep,
         poll_interval=5.0,
     )

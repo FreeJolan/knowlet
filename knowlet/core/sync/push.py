@@ -39,6 +39,7 @@ from knowlet.core.sync.files import (
 from knowlet.core.sync.namespace import parse_scoped_appdata_name, scoped_appdata_name
 from knowlet.core.sync.state import FileState, SyncStateStore
 from knowlet.core.sync.tracked_files import (
+    CONFIG_SNAPSHOT_ENTITY_TYPE,
     DIGEST_SOURCE_ENTITY_TYPE,
     RAW_INFO_ENTITY_TYPE,
     SYNCABLE_VAULT_FILE_ENTITY_TYPES,
@@ -58,6 +59,10 @@ class PushResult:
     entity_id: str
     drive_file: DriveFile
     created: bool
+    # True when a local/remote divergence was settled in favor of Drive:
+    # the local file now holds the remote bytes (the replaced local copy
+    # is in ``.knowlet/backups``). Callers refresh anything cached from it.
+    pulled_remote: bool = False
 
 
 @dataclass
@@ -399,6 +404,21 @@ def push_attachment(
     # surfaces them.
     mime, _ = mimetypes.guess_type(filename)
     name = drive_appdata_name(ATTACHMENT_ENTITY_TYPE, filename, vault_root=state.vault_root)
+    # appData allows duplicate names: another device (or a first push
+    # whose response was lost) may already have uploaded this file.
+    existing = find_appdata_files_by_name(service, name)
+    if existing:
+        return _settle_with_existing_copies(
+            service,
+            state=state,
+            entity_type=ATTACHMENT_ENTITY_TYPE,
+            entity_id=filename,
+            path=path,
+            content=content,
+            candidates=existing,
+            mime_type=mime or "application/octet-stream",
+            name=name,
+        )
     df = upload_new_file(
         service,
         name=name,
@@ -495,6 +515,23 @@ def push_vault_file(
     name = drive_appdata_name(entity_type, entity_id, vault_root=state.vault_root)
     record = state.get_file_state(entity_type, entity_id)
     if record is None or not record.drive_file_id:
+        # Single-instance files (favorites, quick actions, profile…) are
+        # routinely created on several devices; a lost first-push
+        # response leaves a copy too. Reuse it rather than fork the file
+        # into two Drive copies that preflight keeps swapping between.
+        existing = find_appdata_files_by_name(service, name)
+        if existing:
+            return _settle_with_existing_copies(
+                service,
+                state=state,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                path=path,
+                content=content,
+                candidates=existing,
+                mime_type=mime_type,
+                name=name,
+            )
         df = upload_new_file(
             service,
             name=name,
@@ -525,14 +562,30 @@ def push_vault_file(
                 "can't do conditional update."
             )
         expected = record_meta.head_revision_id
-    df = update_file_conditional(
-        service,
-        file_id=record.drive_file_id,
-        content=content,
-        expected_revision=expected,
-        mime_type=mime_type,
-        name=name,
-    )
+    try:
+        df = update_file_conditional(
+            service,
+            file_id=record.drive_file_id,
+            content=content,
+            expected_revision=expected,
+            mime_type=mime_type,
+            name=name,
+        )
+    except RemoteVersionMismatchError:
+        # Another device wrote this file since our last sync. There is no
+        # merge UI for these files, and retrying the same conditional
+        # update would fail forever: settle it here.
+        return _settle_with_existing_copies(
+            service,
+            state=state,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            path=path,
+            content=content,
+            candidates=[get_file_metadata(service, record.drive_file_id)],
+            mime_type=mime_type,
+            name=name,
+        )
     _record_push_success(
         state,
         entity_type=entity_type,
@@ -546,6 +599,128 @@ def push_vault_file(
         drive_file=df,
         created=False,
     )
+
+
+def _settle_with_existing_copies(
+    service: Any,
+    *,
+    state: SyncStateStore,
+    entity_type: str,
+    entity_id: str,
+    path: Path,
+    content: bytes,
+    candidates: list[DriveFile],
+    mime_type: str,
+    name: str,
+) -> PushResult:
+    """Reconcile a non-note file with Drive copies it diverged from.
+
+    - A copy with identical bytes is adopted (nothing is uploaded).
+    - Otherwise the newest copy and the local file are compared by
+      modification time and the later writer wins: the local file
+      overwrites that Drive copy, or the Drive bytes replace the local
+      file. The losing side is kept in ``.knowlet/backups`` first, and
+      nothing is overwritten if that backup can't be written.
+    """
+    candidates = sorted(candidates, key=lambda f: f.modified_time or "", reverse=True)
+    downloaded = [(c, download_file(service, c.id)) for c in candidates]
+    for candidate, remote_bytes in downloaded:
+        if remote_bytes == content:
+            _record_push_success(
+                state,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                drive_file=candidate,
+                changed_during_push=_read_bytes_or_none(path) != content,
+            )
+            return PushResult(
+                entity_type=entity_type,
+                entity_id=entity_id,
+                drive_file=candidate,
+                created=False,
+            )
+    remote, remote_bytes = downloaded[0]
+    from knowlet.core.backups import BackupStore
+
+    backups = BackupStore(state.vault_root)
+    current = _read_bytes_or_none(path)
+    if current is None:
+        if entity_type == ATTACHMENT_ENTITY_TYPE:
+            raise AttachmentFileMissingError(f"Attachment {entity_id} missing at {path}")
+        raise SyncedFileMissingError(f"{entity_type} {entity_id} missing at {path}")
+    # A save since ``content`` was read makes the local copy the latest.
+    local_wins = current != content or _local_is_newer(path, remote)
+    content = current
+    if local_wins:
+        if backups.backup_bytes(entity_type, entity_id, remote_bytes, suffix=path.suffix) is None:
+            raise OSError(
+                f"could not back up the Drive copy of {entity_type}/{entity_id}; not overwriting it"
+            )
+        if not remote.head_revision_id:
+            raise RuntimeError(f"Drive returned no headRevisionId for {remote.id}")
+        df = update_file_conditional(
+            service,
+            file_id=remote.id,
+            content=content,
+            expected_revision=remote.head_revision_id,
+            mime_type=mime_type,
+            name=name,
+        )
+        _record_push_success(
+            state,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            drive_file=df,
+            changed_during_push=_read_bytes_or_none(path) != content,
+        )
+        return PushResult(
+            entity_type=entity_type, entity_id=entity_id, drive_file=df, created=False
+        )
+
+    if backups.backup_before_overwrite(entity_type, entity_id, path) is None:
+        raise OSError(f"could not back up {path}; not replacing it with the Drive copy")
+    tmp = path.with_name(f".{path.name}.sync-tmp")
+    tmp.write_bytes(remote_bytes)
+    tmp.replace(path)
+    if entity_type == CONFIG_SNAPSHOT_ENTITY_TYPE:
+        # config.toml is derived from the snapshot on pull; leaving it
+        # stale would push the old settings back on the next save.
+        from knowlet.config import apply_synced_config_snapshot
+
+        apply_synced_config_snapshot(state.vault_root)
+    row = state.get_file_state(entity_type, entity_id)
+    state.upsert_file_state(
+        FileState(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            drive_file_id=remote.id,
+            last_known_etag=remote.head_revision_id,
+            last_synced_at=now_iso(),
+            dirty=False,
+            delete_intent=row.delete_intent if row else None,
+        )
+    )
+    return PushResult(
+        entity_type=entity_type,
+        entity_id=entity_id,
+        drive_file=remote,
+        created=False,
+        pulled_remote=True,
+    )
+
+
+def _local_is_newer(path: Path, remote: DriveFile) -> bool:
+    """Last-writer-wins tiebreak: local mtime vs Drive ``modifiedTime``.
+    Local wins ties and an unknown remote time (it is the edit being
+    pushed right now)."""
+    if not remote.modified_time:
+        return True
+    try:
+        remote_ts = _iso_seconds_to_epoch(remote.modified_time)
+        local_ts = path.stat().st_mtime
+    except (OSError, ValueError):
+        return True
+    return local_ts >= remote_ts
 
 
 def push_syncable_vault_files(

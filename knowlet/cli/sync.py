@@ -459,9 +459,10 @@ def sync_push(
             NoteFileMissingError,
             push_attachment,
             push_note,
-            push_syncable_vault_files,
+            push_vault_file,
         )
         from knowlet.core.sync.state import SyncStateStore
+        from knowlet.core.sync.tracked_files import iter_syncable_vault_files
 
         require_google_libs()
         client = DriveClient(creds)
@@ -494,12 +495,18 @@ def sync_push(
                 targets.append(loaded)
 
             pushed = 0
+            failed = 0
             conflicts: list[ConflictReport] = []
             for n in targets:
                 try:
                     result = push_note(service=service, state=state, note=n)
                 except NoteFileMissingError as exc:
                     err_console.print(f"[yellow]Skip {n.id}: {exc}[/yellow]")
+                    continue
+                except Exception as exc:
+                    # One bad file must not abort the rest of the push.
+                    err_console.print(f"[red]Failed[/red] note {n.id}: {exc}")
+                    failed += 1
                     continue
                 if isinstance(result, ConflictReport):
                     conflicts.append(result)
@@ -521,24 +528,47 @@ def sync_push(
                     for attachment in vault.attachments_dir.iterdir():
                         if not attachment.is_file() or attachment.name.startswith("."):
                             continue
-                        result = push_attachment(
-                            service=service,
-                            state=state,
-                            filename=attachment.name,
-                            path=attachment,
-                        )
+                        try:
+                            result = push_attachment(
+                                service=service,
+                                state=state,
+                                filename=attachment.name,
+                                path=attachment,
+                            )
+                        except Exception as exc:
+                            err_console.print(
+                                f"[red]Failed[/red] attachment {attachment.name}: {exc}"
+                            )
+                            failed += 1
+                            continue
                         verb = "Created" if result.created else "Already synced"
                         console.print(
                             f"[green]{verb}[/green] attachment "
                             f"{attachment.name} → drive:{result.drive_file.id}"
                         )
                         attachment_pushed += 1
-                for result in push_syncable_vault_files(
-                    service=service,
-                    state=state,
-                    vault_root=vault.root,
-                ):
-                    verb = "Created" if result.created else "Updated"
+                for item in iter_syncable_vault_files(vault.root):
+                    try:
+                        result = push_vault_file(
+                            service=service,
+                            state=state,
+                            entity_type=item.entity_type,
+                            entity_id=item.entity_id,
+                            path=item.path,
+                        )
+                    except Exception as exc:
+                        err_console.print(
+                            f"[red]Failed[/red] {item.entity_type}/{item.entity_id}: {exc}"
+                        )
+                        failed += 1
+                        continue
+                    verb = (
+                        "Pulled newer"
+                        if result.pulled_remote
+                        else "Created"
+                        if result.created
+                        else "Updated"
+                    )
                     console.print(
                         f"[green]{verb}[/green] {result.entity_type}/"
                         f"{result.entity_id} → drive:{result.drive_file.id}"
@@ -548,7 +578,7 @@ def sync_push(
             console.print(
                 f"\n[bold]{pushed} note(s), {attachment_pushed} attachment(s), "
                 f"{vault_file_pushed} vault file(s) pushed, "
-                f"{len(conflicts)} conflict(s).[/bold]"
+                f"{len(conflicts)} conflict(s), {failed} failed.[/bold]"
             )
             if conflicts:
                 console.print(
@@ -557,6 +587,8 @@ def sync_push(
                 )
         finally:
             state.close()
+        if failed:
+            raise typer.Exit(code=1)
     except SyncDependenciesMissingError as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=3) from exc
