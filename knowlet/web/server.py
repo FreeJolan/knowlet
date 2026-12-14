@@ -3255,6 +3255,17 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
     def _drainer_on_conflict(note_id: str, _report: Any) -> None:
         _add_conflict_to_preflight(note_id, _report.drive_file_id)
 
+    def _update_config_in_place(live: KnowletConfig, fresh: KnowletConfig) -> None:
+        """Copy ``fresh`` into ``live`` field by field. Long-lived holders
+        (the runtime LLM client, background schedulers) keep references to
+        the section objects, so replacing a section would orphan them and
+        later settings changes would never reach them."""
+        for section in type(live).model_fields:
+            target = getattr(live, section)
+            source = getattr(fresh, section)
+            for name in type(source).model_fields:
+                setattr(target, name, getattr(source, name))
+
     def _materialize_drive_file(drive_file_id: str, brief: Any) -> str | None:
         """#119 — pull a Drive file we've never seen, place it in
         the local vault, write the sync_state row + index. Returns
@@ -3308,12 +3319,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
 
                 fresh = apply_synced_config_snapshot(vault.root)
                 if fresh is not None:
-                    config.general = fresh.general
-                    config.llm = fresh.llm
-                    config.embedding = fresh.embedding
-                    config.retrieval = fresh.retrieval
-                    config.web_search = fresh.web_search
-                    config.sync = fresh.sync
+                    _update_config_in_place(config, fresh)
             if target == runtime.vault.profile_path:
                 with suppress(Exception):
                     runtime.user_profile = read_profile(runtime.vault.profile_path)
