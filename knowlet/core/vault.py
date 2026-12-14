@@ -119,6 +119,15 @@ def atomic_write_text(target: Path, text: str) -> None:
         raise
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    """True when both paths name one existing file / folder — e.g. two
+    spellings differing only in case on a case-insensitive filesystem."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _ensure_wiki_schema_template(path: Path) -> None:
     """Write the starter ``wiki_schema.md`` if and only if the file
     doesn't exist yet. Idempotent: never overwrites user edits."""
@@ -624,7 +633,9 @@ class Vault:
         parent = self._resolve_subpath(target_folder)
         parent.mkdir(parents=True, exist_ok=True)
         new_path = parent / note_path.name
-        if new_path.resolve() == note_path.resolve():
+        # ``samefile``: on a case-insensitive filesystem (macOS) a target
+        # folder spelled with different case is the current folder.
+        if new_path.resolve() == note_path.resolve() or _same_file(new_path, note_path):
             return note_path
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
@@ -645,8 +656,24 @@ class Vault:
         if not src_path.is_dir():
             raise FileNotFoundError(f"folder not found: {folder}")
         new_path = src_path.parent / new_name
+        self._check_reserved_folder_move(src_path, new_path)
         if new_path.exists():
-            raise FileExistsError(f"target exists: {new_path}")
+            if not _same_file(new_path, src_path):
+                raise FileExistsError(f"target exists: {new_path}")
+            if new_path.name == src_path.name:
+                return src_path
+            # A case-only rename (`projects` → `Projects`) on a
+            # case-insensitive filesystem: the "existing" target is the
+            # folder itself. Go through a temporary name so filesystems
+            # that treat it as a no-op still pick up the new case.
+            tmp = src_path.with_name(f".{src_path.name}.{secrets.token_hex(4)}.renaming")
+            src_path.rename(tmp)
+            try:
+                tmp.rename(new_path)
+            except BaseException:
+                tmp.rename(src_path)
+                raise
+            return new_path
         src_path.rename(new_path)
         return new_path
 
@@ -658,21 +685,54 @@ class Vault:
         if not src_path.is_dir():
             raise FileNotFoundError(f"folder not found: {folder}")
         parent = self._resolve_subpath(dst_parent)
-        parent.mkdir(parents=True, exist_ok=True)
         new_path = parent / src_path.name
-        if new_path.resolve() == src_path.resolve():
+        self._check_reserved_folder_move(src_path, new_path)
+        if new_path.resolve() == src_path.resolve() or _same_file(new_path, src_path):
             return src_path
         # Forbid moving into self or descendants — would orphan everything.
+        # (``samefile`` also catches a case-variant spelling on macOS.)
         try:
             new_path.resolve().relative_to(src_path.resolve())
         except ValueError:
-            pass
+            if any(_same_file(anc, src_path) for anc in (parent, *parent.parents)):
+                raise ValueError(
+                    f"cannot move folder into its own descendant: {dst_parent!r}"
+                ) from None
         else:
             raise ValueError(f"cannot move folder into its own descendant: {dst_parent!r}")
+        parent.mkdir(parents=True, exist_ok=True)
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
         src_path.rename(new_path)
         return new_path
+
+    def _check_reserved_folder_move(self, src_path: Path, new_path: Path) -> None:
+        """Same rule as ``mkdir_folder`` / ``_resolve_subpath`` for renames
+        and moves: a folder may not become (or move into) the reserved
+        top-level ``_attachments/`` — never indexed, so its notes would
+        vanish — or ``_templates/``, the templates store; nor may those
+        system folders themselves be renamed or moved. Renames inside
+        one of them stay allowed."""
+        reserved = {"_attachments", self.TEMPLATE_DIR}
+        src_parts = self._parts_under_notes(src_path)
+        new_parts = self._parts_under_notes(new_path)
+        if len(src_parts) == 1 and src_parts[0].casefold() in reserved:
+            raise ValueError(f"{src_parts[0]}/ is a system folder")
+        if (
+            new_parts[0].casefold() in reserved
+            and new_parts[0].casefold() != src_parts[0].casefold()
+        ):
+            raise ValueError(f"{new_parts[0]}/ is reserved for knowlet")
+
+    def _parts_under_notes(self, path: Path) -> tuple[str, ...]:
+        # ``_resolve_subpath`` hands back resolved paths (or the bare
+        # ``notes_dir`` for the root), so accept either spelling.
+        for base in (self.notes_dir, self.notes_dir.resolve()):
+            try:
+                return path.relative_to(base).parts
+            except ValueError:
+                continue
+        raise ValueError(f"path escapes notes_dir: {path}")
 
     def delete_folder(self, folder: str) -> list[Path]:
         """Trash every note under `folder`, then remove the tree.
