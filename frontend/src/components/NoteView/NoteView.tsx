@@ -46,6 +46,7 @@ import {
   removeFavorite,
   setNoteKind,
   updateNote,
+  updateNoteFromLatest,
 } from "@/api/client";
 import type { TemplateSummary } from "@/api/client";
 import type { NoteFull, NoteKind, TreeFolder } from "@/api/types";
@@ -73,7 +74,10 @@ import {
   type UnsavedRecovery,
 } from "./unsavedRecovery";
 import { noteTitleClashesIn } from "@/lib/findCollision";
-import { registerNoteTitleWriter } from "@/lib/noteWrites";
+import {
+  registerNoteTitleWriter,
+  waitForPendingNoteMutations,
+} from "@/lib/noteWrites";
 import { normalizeNoteTitle } from "@/lib/noteTitle";
 import { localDate } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
@@ -105,6 +109,7 @@ function updateNoteTitleInTree(
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 800;
+const DETACHED_EDIT_MUTATION_KEY = ["note-view", "detached-edit"] as const;
 const VIEW_MODE_STORAGE_KEY = "knowlet:view-mode";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -898,6 +903,59 @@ export function NoteView({
     setConflict(null);
   }, []);
 
+  // An image upload / template insert finished after its editor closed
+  // (the user switched notes): its placeholder marker went to disk with
+  // the switch-time save. Patch the saved note once our own writes for it
+  // (that save, any retry) have landed, under the per-note write lock and
+  // conditional on the copy read, so concurrent text is never reverted.
+  const detachedEditM = useMutation({
+    mutationKey: DETACHED_EDIT_MUTATION_KEY,
+    mutationFn: async (v: { id: string; marker: string; replacement: string }) => {
+      await waitForPendingNoteMutations(qc, v.id, {
+        ignoreKey: DETACHED_EDIT_MUTATION_KEY,
+      });
+      return updateNoteFromLatest(v.id, (latest) => {
+        const at = latest.body.indexOf(v.marker);
+        if (at < 0) throw new Error("placeholder no longer in the note");
+        return {
+          title: latest.title,
+          tags: latest.tags,
+          aliases: latest.aliases ?? [],
+          body:
+            latest.body.slice(0, at) +
+            v.replacement +
+            latest.body.slice(at + v.marker.length),
+        };
+      });
+    },
+    onSuccess: (data, v) => {
+      noteVersionsRef.current.set(v.id, data.updated_at);
+      lastSentRef.current.delete(v.id);
+      qc.setQueryData<NoteFull>(QK.note(v.id), (prev) =>
+        prev ? { ...prev, ...data, folder: prev.folder } : data,
+      );
+    },
+  });
+  const patchDetached = detachedEditM.mutate;
+  const applyDetachedEdit = useCallback(
+    (id: string, marker: string, replacement: string) => {
+      const view = editorViewRef.current;
+      if (view && loadedIdRef.current === id) {
+        // The note is open again in a new editor: edit it there and let
+        // autosave take it from here.
+        const at = view.state.doc.toString().indexOf(marker);
+        if (at >= 0) {
+          view.dispatch({
+            changes: { from: at, to: at + marker.length, insert: replacement },
+          });
+        }
+        return;
+      }
+      patchDetached({ id, marker, replacement });
+    },
+    [patchDetached],
+  );
+
   // Persist the user's view-mode choice across reloads.
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -1432,6 +1490,9 @@ export function NoteView({
             substituteTemplate={substituteForSlash}
             templateSlashLabels={templateSlashLabels}
             onViewMount={onViewMount}
+            onDetachedReplace={(marker, replacement) =>
+              applyDetachedEdit(note.data.id, marker, replacement)
+            }
           />
         </div>
         {viewMode === "split" && (

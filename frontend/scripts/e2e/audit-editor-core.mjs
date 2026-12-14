@@ -4,6 +4,8 @@
  * Covers:
  *   - FE1-3  typing in split mode does not reconfigure CodeMirror (no new
  *            style rules per keystroke)
+ *   - FE1-4  an image upload / `/` template insert that finishes after the
+ *            user switched notes lands in the saved note (no stuck marker)
  *   - FE1-5  inline-edit inputs ignore the IME Enter that arrives with
  *            keyCode 229 but isComposing=false (WKWebView)
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
@@ -345,6 +347,104 @@ try {
       `editor theme classes stable — before ${before.themeClasses}, after ${after.themeClasses}`,
     );
     await page.locator('button[data-mode="edit"]').click();
+  });
+
+  // ---------------- FE1-4 ----------------
+  await runTest("FE1-4 an upload finishing after a note switch lands in the saved note", async () => {
+    const id = await noteIdByTitle("upload-src");
+    const handler = safeRoute(async (route) => {
+      await sleep(1500);
+      await route.continue();
+    });
+    await page.route("**/api/attachments", handler);
+    try {
+      await openNote("upload-src");
+      await caretToEnd();
+      await pasteImage();
+      await page.keyboard.type(" after-image", { delay: 10 });
+      await openNote("upload-away");
+      const saved = await waitForServer(
+        id,
+        (n) => n.body.includes("![pasted.png](") && !n.body.includes("knowlet-placeholder"),
+        8000,
+        "the image link in the saved note",
+      );
+      assert(
+        saved.body.includes(" after-image"),
+        `text typed after the paste kept — got ${JSON.stringify(saved.body)}`,
+      );
+      await openNote("upload-src");
+      const shown = await waitForEditor(
+        (t) => t.includes("![pasted.png]("),
+        3000,
+        "the reopened note to show the image link",
+      );
+      assert(!shown.includes("uploading"), `no placeholder left — got ${JSON.stringify(shown)}`);
+    } finally {
+      await page.unroute("**/api/attachments", handler);
+    }
+  });
+
+  await runTest("FE1-4 an upload finishing after the note was reopened lands in the open editor", async () => {
+    const id = await noteIdByTitle("upload-src");
+    const handler = safeRoute(async (route) => {
+      await sleep(2000);
+      await route.continue();
+    });
+    await page.route("**/api/attachments", handler);
+    try {
+      await openNote("upload-src");
+      await caretToEnd();
+      await page.keyboard.type(" second", { delay: 10 });
+      await pasteImage();
+      await openNote("upload-away");
+      await openNote("upload-src");
+      const shown = await waitForEditor(
+        (t) => (t.match(/!\[pasted\.png\]\(/g) ?? []).length === 2,
+        6000,
+        "the second image link in the reopened editor",
+      );
+      assert(!shown.includes("uploading"), `no placeholder left — got ${JSON.stringify(shown)}`);
+      await caretToEnd();
+      await page.keyboard.type(" typed-after", { delay: 10 });
+      await blurActive();
+      const saved = await waitForServer(
+        id,
+        (n) =>
+          (n.body.match(/!\[pasted\.png\]\(/g) ?? []).length === 2 &&
+          n.body.endsWith(" typed-after"),
+        6000,
+        "the link and the later text on disk",
+      );
+      assert(!saved.body.includes("knowlet-placeholder"), "no marker on disk");
+      assert(!(await conflictShown()), "no conflict notice");
+    } finally {
+      await page.unroute("**/api/attachments", handler);
+    }
+  });
+
+  await runTest("FE1-4 a template insert finishing after a note switch lands in the saved note", async () => {
+    const id = await noteIdByTitle("tpl-target");
+    const tplId = await noteIdByTitle("slowtpl");
+    const handler = safeRoute(async (route) => {
+      if (route.request().method() === "GET") await sleep(1500);
+      await route.continue();
+    });
+    await page.route(`**/api/notes/${tplId}`, handler);
+    try {
+      await openNote("tpl-target");
+      await slashInsert("slowtpl");
+      await openNote("upload-away");
+      const saved = await waitForServer(
+        id,
+        (n) => n.body.includes("SLOW TEMPLATE BODY") && !n.body.includes("inserting template"),
+        8000,
+        "the template body in the saved note",
+      );
+      assert(saved.body.startsWith("tpl seed"), `seed kept — got ${JSON.stringify(saved.body)}`);
+    } finally {
+      await page.unroute(`**/api/notes/${tplId}`, handler);
+    }
   });
 
   // ---------------- FE1-5 ----------------

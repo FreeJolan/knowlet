@@ -35,6 +35,7 @@ import {
 import type { TemplateSummary } from "@/api/client";
 import type { TreeFolder } from "@/api/types";
 
+import { type DetachedReplace, detachedEdits } from "./detachedEdits";
 import { imageUploadExtension } from "./imageUpload";
 import { richTextPasteExtension } from "./richTextPaste";
 import { templateSlashSource } from "./templateSlash";
@@ -180,6 +181,12 @@ type Props = {
    * Receives `null` on unmount so the parent can drop its ref.
    */
   onViewMount?: (view: EditorView | null) => void;
+  /**
+   * An image upload or template insert finished after this editor was
+   * unmounted: replace `marker` with `replacement` in the note it showed.
+   * Called with the props of the editor's last render.
+   */
+  onDetachedReplace?: DetachedReplace;
 };
 
 export function MarkdownEditor({
@@ -194,6 +201,7 @@ export function MarkdownEditor({
   substituteTemplate,
   templateSlashLabels,
   onViewMount,
+  onDetachedReplace,
 }: Props) {
   // @uiw/react-codemirror replaces the whole document whenever its
   // `value` prop differs from the doc, so the seed is frozen at mount.
@@ -202,9 +210,12 @@ export function MarkdownEditor({
   // The extensions are built once per mount (rebuilding reconfigures the
   // live editor); their callbacks read the latest props through this
   // ref so e.g. `{{title}}` substitution sees a title renamed in place.
+  // After unmount it keeps the last props, which is what a late async
+  // edit (`onDetachedReplace`) needs: the note this editor showed.
   const latest = useRef({
     onChange,
     onViewMount,
+    onDetachedReplace,
     getTree,
     getNoteBody,
     getTemplates,
@@ -216,6 +227,7 @@ export function MarkdownEditor({
     latest.current = {
       onChange,
       onViewMount,
+      onDetachedReplace,
       getTree,
       getNoteBody,
       getTemplates,
@@ -279,6 +291,9 @@ export function MarkdownEditor({
       markdownKeymap,
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       imageUploadExtension(),
+      detachedEdits((marker, replacement) =>
+        latest.current.onDetachedReplace?.(marker, replacement),
+      ),
       richTextPasteExtension(),
       ...(sources.length > 0
         ? [

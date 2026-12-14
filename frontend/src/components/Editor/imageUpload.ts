@@ -36,7 +36,9 @@
  * is in flight. If the user undid or edited the placeholder meanwhile,
  * the result is inserted at its last position instead of being dropped —
  * otherwise the uploaded file would sit in `_attachments/` unreferenced
- * (or the failure would vanish) with no sign anything happened.
+ * (or the failure would vanish) with no sign anything happened. If the
+ * editor itself is gone (the user switched notes), the result goes to the
+ * saved note instead — see detachedEdits.ts.
  */
 
 import {
@@ -54,6 +56,8 @@ import {
 } from "@codemirror/view";
 
 import { uploadAttachment } from "@/api/client";
+
+import { finishAsyncEdit } from "./detachedEdits";
 
 // ---------- drop-position indicator ----------
 //
@@ -199,21 +203,21 @@ async function handleFiles(view: EditorView, files: File[]): Promise<void> {
     const id = ++placeholderCounter;
     const marker = `![uploading…](knowlet-placeholder-${id})`;
     insertPlaceholder(view, id, marker);
+    // The editor may be gone by the time the upload settles (note switch).
+    const finish = (replacement: string) =>
+      finishAsyncEdit(view, marker, replacement, () =>
+        replacePlaceholder(view, id, marker, replacement),
+      );
     void (async () => {
       try {
         const r = await uploadAttachment(file, filename);
-        replacePlaceholder(view, id, marker, `![${filename}](${r.path})`);
+        finish(`![${filename}](${r.path})`);
       } catch (err) {
         const detail =
           err && typeof err === "object" && "detail" in err
             ? String((err as { detail: unknown }).detail)
             : String(err);
-        replacePlaceholder(
-          view,
-          id,
-          marker,
-          `![upload-failed: ${markdownSafeDetail(detail)}]()`,
-        );
+        finish(`![upload-failed: ${markdownSafeDetail(detail)}]()`);
       }
     })();
   }
