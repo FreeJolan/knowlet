@@ -224,6 +224,32 @@ try {
     await page.keyboard.press("Escape");
   });
 
+  await runTest("Enter right after typing opens a hit for the typed text, not the previous query", async () => {
+    // Regression: Enter inside the 200 ms debounce opened the active row
+    // of the previous query's results.
+    await page.keyboard.press("Meta+Shift+F");
+    const input = page.locator('[data-testid="search-input"]');
+    await input.waitFor({ state: "visible", timeout: 2000 });
+    await input.fill("entanglement");
+    await page.waitForTimeout(600);
+    await page
+      .locator('[data-testid="search-result-row"]')
+      .first()
+      .waitFor({ state: "visible", timeout: 2000 });
+    await input.fill("pasta");
+    await input.press("Enter");
+    await page
+      .locator('[data-testid="search-focus-mode"]')
+      .waitFor({ state: "detached", timeout: 3000 });
+    const titleH1 = page.locator('[data-testid="note-title"]').first();
+    await titleH1.waitFor({ state: "visible", timeout: 3000 });
+    const titleText = (await titleH1.textContent()) ?? "";
+    assert(
+      /Cooking pasta/.test(titleText),
+      `Enter must open a result for "pasta" — got "${titleText}"`,
+    );
+  });
+
   await teardown();
   exitAfter(0);
 } catch (e) {
