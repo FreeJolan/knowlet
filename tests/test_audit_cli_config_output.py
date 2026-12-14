@@ -22,6 +22,7 @@ from knowlet.core.card import Card
 from knowlet.core.card_store import CardStore
 from knowlet.core.drafts import Draft, DraftStore
 from knowlet.core.events import ErrorEvent, ToolCallEvent, ToolResultEvent, TurnDoneEvent
+from knowlet.core.fsrs_wrap import initial_state
 from knowlet.core.note import Note, new_id
 from knowlet.core.vault import Vault
 from tests.test_audit_cli import _index_meta, _ready_vault, _write_and_index
@@ -467,3 +468,25 @@ def test_notes_purge_upgrades_drive_delete_to_hard(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     row = _row(vault, note.id)
     assert row is not None and row.delete_intent == "hard"
+
+
+# --------------------------------------------------------------- CLI-10 malformed cards
+
+
+def test_malformed_card_files_are_skipped(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    store = CardStore(vault.cards_dir)
+    good = Card(front="What is FSRS?", back="A scheduler", fsrs_state=initial_state())
+    store.save(good)
+    (vault.cards_dir / "binary.json").write_bytes(b"\xff\xfe\x00garbage")
+    (vault.cards_dir / "list.json").write_text("[]", encoding="utf-8")
+    (vault.cards_dir / "baddue.json").write_text(
+        json.dumps({"id": "baddue", "front": "f", "fsrs_state": {"due": "not a date"}}),
+        encoding="utf-8",
+    )
+
+    assert [c.id for c in store.list_cards() if c.id != "baddue"] == [good.id]
+    assert [c.id for c in store.list_due()] == [good.id]
+    result = runner.invoke(app, ["cards", "due"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "What is FSRS?" in result.output
