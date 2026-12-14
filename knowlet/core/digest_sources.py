@@ -153,7 +153,6 @@ class DigestSourceStore:
         self.root.mkdir(parents=True, exist_ok=True)
         source.updated_at = now_iso()
         target = self.root / source.filename
-        remove_stale_files(self.root, source.id, target, known=None)
         source.path = target
         tmp = target.with_suffix(target.suffix + ".tmp")
         tmp.write_text(
@@ -161,6 +160,11 @@ class DigestSourceStore:
             encoding="utf-8",
         )
         tmp.replace(target)
+        # A rename changes the slug in the filename. Drop the old file only
+        # once the new one is in place, and delete its Drive copy too, or a
+        # restore brings back two sources with the same id.
+        for stale in remove_stale_files(self.root, source.id, target, known=None):
+            self._queue_delete_sync(stale.name)
         self._queue_sync(source)
         return target
 

@@ -234,7 +234,7 @@ class RawInfoStore:
     def save(self, item: RawInfo) -> Path:
         self.root.mkdir(parents=True, exist_ok=True)
         target = self.root / item.filename
-        remove_stale_files(self.root, item.id, target, known=item.path)
+        known = item.path
         item.path = target
         tmp = target.with_suffix(target.suffix + ".tmp")
         tmp.write_text(
@@ -242,6 +242,10 @@ class RawInfoStore:
             encoding="utf-8",
         )
         tmp.replace(target)
+        # A title edit changes the filename: drop the old file once the new
+        # one is in place, and its Drive copy too (no duplicate on restore).
+        for stale in remove_stale_files(self.root, item.id, target, known=known):
+            self._queue_delete_sync(stale.name)
         self._queue_sync(item)
         return target
 
@@ -272,6 +276,22 @@ class RawInfoStore:
             vault_root=vault_root,
             entity_type=RAW_INFO_ENTITY_TYPE,
             entity_id=item.path.name,
+        )
+
+    def _queue_delete_sync(self, filename: str) -> None:
+        from knowlet.core.sync.tracked_files import (
+            RAW_INFO_ENTITY_TYPE,
+            infer_vault_root_from_digest_dir,
+            queue_synced_json_delete_if_authenticated,
+        )
+
+        vault_root = infer_vault_root_from_digest_dir(self.root)
+        if vault_root is None:
+            return
+        queue_synced_json_delete_if_authenticated(
+            vault_root=vault_root,
+            entity_type=RAW_INFO_ENTITY_TYPE,
+            entity_id=filename,
         )
 
 
