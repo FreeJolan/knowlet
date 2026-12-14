@@ -23,7 +23,7 @@ from knowlet.cli._common import (
     make_index,
     resolve_vault_or_die,
 )
-from knowlet.cli._sync_marks import mark_deleted, mark_dirty, mark_restored
+from knowlet.cli._sync_marks import mark_deleted, mark_dirty, mark_purged, mark_restored
 from knowlet.core.backlinks import find_backlinks
 from knowlet.core.index import Index
 from knowlet.core.note import Note
@@ -152,11 +152,30 @@ def notes_delete(
                 console.print("[dim]cancelled[/dim]")
                 return
 
-        path = vault.resolve_note_path_from_index(meta["path"])
-        trashed = vault.trash_note(path)
+        # Mirrors DELETE /api/notes/{id}: a file moved or removed outside
+        # knowlet is found by id, and the stale index row goes either way.
+        path: Path | None
+        try:
+            path = vault.resolve_note_path_from_index(meta["path"])
+        except ValueError:
+            path = None
+        if path is None or not path.exists():
+            path = vault.find_note_path_by_id(meta["id"])
+        trashed: Path | None = None
+        if path is not None:
+            try:
+                trashed = vault.trash_note(path)
+            except FileNotFoundError:
+                trashed = None
         idx.delete_note(meta["id"])
         mark_deleted(vault.root, [meta["id"]])
-        console.print(f"[yellow]trashed[/yellow] → {escape(str(trashed))}")
+        if trashed is None:
+            console.print(
+                f"[yellow]already missing on disk[/yellow]; removed {escape(meta['id'])} "
+                "from the index"
+            )
+        else:
+            console.print(f"[yellow]trashed[/yellow] → {escape(str(trashed))}")
     finally:
         idx.close()
 
@@ -247,7 +266,19 @@ def notes_purge(
         if not Confirm.ask("really purge?", default=False):
             console.print("[dim]cancelled[/dim]")
             return
-    vault.purge_trashed(name)
+    # Read the id before the file goes so the Drive copy is deleted for
+    # good, not just trashed (what DELETE /api/trash/{name} does).
+    try:
+        purged = Note.from_file(target)
+    except (OSError, ValueError):
+        purged = None
+    try:
+        vault.purge_trashed(name)
+    except (ValueError, FileNotFoundError) as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=2) from exc
+    if purged is not None:
+        mark_purged(vault.root, [purged.id])
     console.print(f"[red]purged[/red] {escape(name)}")
 
 

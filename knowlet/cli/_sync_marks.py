@@ -58,6 +58,13 @@ def mark_deleted(vault_root: Path, note_ids: Iterable[str]) -> None:
     _apply(vault_root, note_ids, mark_note_delete_intent, "soft")
 
 
+def mark_purged(vault_root: Path, note_ids: Iterable[str]) -> None:
+    """Upgrade a trashed note's Drive delete from soft to hard."""
+    from knowlet.core.sync.note_bookkeeping import mark_note_delete_intent
+
+    _apply(vault_root, note_ids, mark_note_delete_intent, "hard")
+
+
 def mark_restored(vault_root: Path, note_ids: Iterable[str]) -> None:
     from knowlet.core.sync.note_bookkeeping import (
         mark_note_dirty_for_push,

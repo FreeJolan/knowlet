@@ -418,3 +418,52 @@ def test_migrate_filenames_leaves_hand_named_files_alone(tmp_path, monkeypatch):
     assert sorted(p.name for p in vault.notes_dir.glob("*.md")) == sorted(
         ["Call with Alice.md", "Obsidian note.md", f"{legacy.id}.md"]
     )
+
+
+# --------------------------------------------------------------- CLI-9 notes delete / purge
+
+
+def test_notes_delete_finds_note_moved_outside_knowlet(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Moved", body="m")
+    old = _write_and_index(vault, note, folder="a")
+    (vault.notes_dir / "b").mkdir()
+    moved = vault.notes_dir / "b" / old.name
+    old.rename(moved)
+
+    result = runner.invoke(app, ["notes", "delete", note.id, "-y"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert not moved.exists()
+    assert any(vault.trash_dir.glob("*.md"))
+    assert _index_meta(vault, note.id) is None
+
+
+def test_notes_delete_missing_file_still_drops_index_row_and_marks_sync(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Gone", body="g")
+    path = _write_and_index(vault, note)
+    _seed_synced_row(vault, note.id)
+    path.unlink()
+
+    result = runner.invoke(app, ["notes", "delete", note.id, "-y"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert _index_meta(vault, note.id) is None
+    row = _row(vault, note.id)
+    assert row is not None and row.delete_intent == "soft"
+
+
+def test_notes_purge_upgrades_drive_delete_to_hard(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    note = Note(id=new_id(), title="Purge me", body="p")
+    _write_and_index(vault, note)
+    _seed_synced_row(vault, note.id)
+    assert runner.invoke(app, ["notes", "delete", note.id, "-y"]).exit_code == 0
+    trashed = next(vault.trash_dir.glob("*.md"))
+
+    result = runner.invoke(app, ["notes", "purge", trashed.name, "-y"])
+
+    assert result.exit_code == 0, result.output
+    row = _row(vault, note.id)
+    assert row is not None and row.delete_intent == "hard"
