@@ -160,7 +160,9 @@ def test_events_tail_prints_bracketed_payload(tmp_path, monkeypatch):
     store = AuditEventStore(vault.root)
     try:
         store.append(
-            AuditEvent(kind="note.created", entity_type="note", entity_id="x", payload={"t": "[/x]"})
+            AuditEvent(
+                kind="note.created", entity_type="note", entity_id="x", payload={"t": "[/x]"}
+            )
         )
     finally:
         store.close()
@@ -172,7 +174,7 @@ def test_events_tail_prints_bracketed_payload(tmp_path, monkeypatch):
 
 
 def test_capture_file_with_bracketed_heading(tmp_path, monkeypatch):
-    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    _ready_vault(tmp_path, monkeypatch)
     src = tmp_path / "in.md"
     src.write_text(f"# {CRASHING}\n\nbody\n", encoding="utf-8")
 
@@ -238,9 +240,7 @@ def _fake_chat_runtime(vault: Vault, monkeypatch: pytest.MonkeyPatch, events: li
         close=idx.close,
     )
     monkeypatch.setattr(bootstrap_mod, "bootstrap_chat", lambda *_a, **_k: (runtime, None))
-    monkeypatch.setattr(
-        note_chat_mod, "build_note_chat_session", lambda **_k: _FakeSession(events)
-    )
+    monkeypatch.setattr(note_chat_mod, "build_note_chat_session", lambda **_k: _FakeSession(events))
 
 
 def test_discuss_accepts_ls_id_prefix_and_prints_tool_args_literally(tmp_path, monkeypatch):
@@ -490,3 +490,53 @@ def test_malformed_card_files_are_skipped(tmp_path, monkeypatch):
     result = runner.invoke(app, ["cards", "due"])
     assert result.exit_code == 0, (result.output, result.exception)
     assert "What is FSRS?" in result.output
+
+
+# --------------------------------------------------------------- CLI-11 $EDITOR with args
+
+
+def _editor_cmd(tmp_path: Path) -> str:
+    script = tmp_path / "fake_editor.py"
+    script.write_text(
+        "import sys\n"
+        "assert sys.argv[1] == '--wait', sys.argv\n"
+        "with open(sys.argv[2], 'a', encoding='utf-8') as f:\n"
+        "    f.write('\\nEDITED\\n')\n",
+        encoding="utf-8",
+    )
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} --wait"
+
+
+def test_editor_with_arguments_runs_for_every_edit_command(tmp_path, monkeypatch):
+    from knowlet.chat.sediment import Draft as SedimentDraft
+    from knowlet.chat.sediment import open_in_editor
+    from knowlet.core.mining.task import MiningTask, Schedule, SourceSpec
+    from knowlet.core.mining.task_store import TaskStore
+
+    vault, _cfg = _ready_vault(tmp_path / "v", monkeypatch)
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv("EDITOR", _editor_cmd(tmp_path))
+
+    draft = Draft(id=new_id(), title="D", body="body")
+    DraftStore(vault.drafts_dir).save(draft)
+    result = runner.invoke(app, ["drafts", "edit", draft.id])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "EDITED" in next(vault.drafts_dir.glob("*.md")).read_text(encoding="utf-8")
+
+    task = MiningTask(
+        name="t",
+        schedule=Schedule(every="1d"),
+        sources=[SourceSpec(type="rss", url="https://example.com/feed")],
+        prompt="p",
+    )
+    task_path = TaskStore(vault.tasks_dir).save(task)
+    result = runner.invoke(app, ["mining", "edit", task.id])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "EDITED" in task_path.read_text(encoding="utf-8")
+
+    result = runner.invoke(app, ["user", "edit"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "EDITED" in vault.profile_path.read_text(encoding="utf-8")
+
+    edited = open_in_editor(SedimentDraft(title="S", tags=[], body="body"))
+    assert "EDITED" in edited.body

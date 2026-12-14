@@ -139,10 +139,10 @@ def drafts_edit(
     editor exits the file is left as the user saved it; knowlet picks
     up the new title / body on the next list / show / approve. Use
     when capture's AI extraction needs refining before approve."""
-    import os
     import subprocess
 
     from knowlet.core.drafts import DraftStore
+    from knowlet.core.editor import editor_command
 
     vault = resolve_vault_or_die()
     store = DraftStore(vault.drafts_dir)
@@ -151,9 +151,16 @@ def drafts_edit(
     if d is None or d.path is None:
         err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
         raise typer.Exit(code=1)
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-    # User-controlled by design: this command explicitly opens the user's editor.
-    subprocess.run([editor, str(d.path)], check=False)  # noqa: S603
+    argv = editor_command(d.path, env_vars=("VISUAL", "EDITOR"))
+    try:
+        # User-controlled by design: this command explicitly opens the user's editor.
+        subprocess.run(argv, check=False)  # noqa: S603
+    except OSError as exc:
+        err_console.print(
+            f"[red]editor failed:[/red] {escape(str(exc))} — set $VISUAL / $EDITOR to a "
+            "working editor."
+        )
+        raise typer.Exit(code=2) from exc
     console.print(f"[dim]edited (saved as-is):[/dim] {escape(str(d.path))}")
 
 

@@ -207,9 +207,9 @@ def mining_edit(
     task_id: Annotated[str, typer.Argument(help="Task id (or 8-char prefix).")],
 ) -> None:
     """Open the task's Markdown file in $EDITOR for direct editing."""
-    import os
     import subprocess
 
+    from knowlet.core.editor import editor_command
     from knowlet.core.mining.task_store import TaskStore
 
     vault = resolve_vault_or_die()
@@ -219,8 +219,13 @@ def mining_edit(
     if task is None or task.path is None:
         err_console.print(f"[red]task not found:[/red] {escape(task_id)}")
         raise typer.Exit(code=1)
-    editor = os.environ.get("EDITOR") or "vi"
-    subprocess.run([editor, str(task.path)], check=True)  # noqa: S603 — editor is the user's own $EDITOR
+    try:
+        subprocess.run(editor_command(task.path), check=True)  # noqa: S603 — the user's own $EDITOR
+    except OSError as exc:
+        err_console.print(
+            f"[red]editor failed:[/red] {escape(str(exc))} — set $EDITOR to a working editor."
+        )
+        raise typer.Exit(code=2) from exc
     console.print(f"[green]edited[/green] → {escape(str(task.path))}")
 
 

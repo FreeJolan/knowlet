@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -17,6 +16,7 @@ from typing import Any
 
 from knowlet.chat.prompts import SEDIMENT_PROMPT
 from knowlet.config import KnowletConfig
+from knowlet.core.editor import editor_command
 from knowlet.core.index import Index
 from knowlet.core.llm import LLMClient, max_tokens_for_full_text
 from knowlet.core.note import Note, new_id
@@ -78,12 +78,11 @@ def open_in_editor(draft: Draft) -> Draft:
     """Open the draft in $EDITOR for manual edits. Returns the edited draft."""
     note = draft.to_note()  # gives us a temporary id; thrown away after edit
     initial = note.to_markdown()
-    editor = os.environ.get("EDITOR") or "vi"
     with tempfile.NamedTemporaryFile(mode="w", suffix=".md", encoding="utf-8", delete=False) as f:
         f.write(initial)
         tmp_path = Path(f.name)
     try:
-        subprocess.run([editor, str(tmp_path)], check=True)  # noqa: S603 — editor is the user's own $EDITOR
+        subprocess.run(editor_command(tmp_path), check=True)  # noqa: S603 — the user's own $EDITOR
         edited = Note.from_file(tmp_path)
         return Draft(title=edited.title, tags=edited.tags, body=edited.body)
     finally:
