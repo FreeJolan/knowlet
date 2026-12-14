@@ -43,6 +43,17 @@ async function getNoteByTitle(title) {
   return flat.find((n) => n.title === title) ?? null;
 }
 
+/** The h1 and tree row update optimistically, before the save lands:
+ *  poll the backend instead of reading it once. */
+async function waitForNoteByTitle(title, timeoutMs = 2500) {
+  const t0 = Date.now();
+  for (;;) {
+    const note = await getNoteByTitle(title);
+    if (note !== null || Date.now() - t0 > timeoutMs) return note;
+    await page.waitForTimeout(80);
+  }
+}
+
 try {
   await page.goto(baseURL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
@@ -135,7 +146,7 @@ try {
       { timeout: 2500, polling: 80 },
     );
     // Backend persisted.
-    const note = await getNoteByTitle("alpha-renamed");
+    const note = await waitForNoteByTitle("alpha-renamed");
     assert(note !== null, "backend tree contains note with the new title");
   });
 
@@ -222,7 +233,7 @@ try {
         `title stripped of .md — got "${h1text}"`,
       );
       // Backend persisted the cleaned title.
-      const note = await getNoteByTitle("beta-renamed");
+      const note = await waitForNoteByTitle("beta-renamed");
       assert(note !== null, "backend has note titled 'beta-renamed'");
       const stale = await getNoteByTitle("beta-renamed.md");
       assert(stale === null, "no note titled with the .md suffix");
