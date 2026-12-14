@@ -142,6 +142,11 @@ class ChatSession:
                         yield ev
                     elif isinstance(ev, ReplyDoneEvent):
                         final_text = "".join(content_buf)
+                        if not content_buf and ev.final_text:
+                            # Some proxies send no text deltas, only the full
+                            # output in response.completed.
+                            final_text = ev.final_text
+                            yield ReplyChunkEvent(text=final_text)
                         assistant_msg = AssistantMessage(content=final_text, tool_calls=tool_calls)
 
                         if not tool_calls:
