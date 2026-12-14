@@ -145,6 +145,11 @@ class ImportReport:
     dry_run: bool = False
     # When mode == "restore", the manifest we read out of the archive.
     manifest: ExportManifest | None = None
+    # Merge only: ids of the notes created (or that would be, on a dry
+    # run) and the attachment filenames actually written to
+    # ``notes/_attachments/`` — what a caller must queue for sync push.
+    created_note_ids: list[str] = field(default_factory=list)
+    written_attachments: list[str] = field(default_factory=list)
 
 
 # ----------------------------------------------------- export
@@ -486,6 +491,7 @@ def merge_directory(
             target.mkdir(parents=True, exist_ok=True)
             atomic_write_text(dest, note.to_markdown())
         report.notes_created += 1
+        report.created_note_ids.append(note.id)
         report.items.append((rel_str, action, final_rel))
 
     # Also copy any ``_attachments`` siblings the source happens to
@@ -503,6 +509,7 @@ def merge_directory(
                 if not dest.exists():
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dest)
+                    report.written_attachments.append(p.name)
             report.attachments_copied += 1
 
     return report

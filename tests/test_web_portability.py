@@ -186,6 +186,33 @@ def test_import_restores_a_note_that_only_exists_in_trash(tmp_path: Path) -> Non
     assert got.json()["body"] == "recover me"
 
 
+def test_import_queues_new_notes_and_attachments_for_drive_push(tmp_path: Path) -> None:
+    # The drainer's untracked sweep runs once per process, so imported
+    # files must be marked dirty like every other write route does.
+    from knowlet.core.sync.push import ATTACHMENT_ENTITY_TYPE
+    from knowlet.core.sync.state import SyncStateStore
+    from tests.test_sync_vault_files import _seed_creds
+
+    client, v = _client(tmp_path)
+    _seed_creds(v)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("foo.md", "# foo\n")
+        zf.writestr("_attachments/pic.png", b"PNG")
+    r = client.post("/api/vault/import", files={"file": ("a.zip", buf.getvalue())})
+    assert r.status_code == 200, r.text
+    created = [Path(it["final"]).stem for it in r.json()["items"] if it["final"]]
+    assert len(created) == 1
+    store = SyncStateStore(v.root)
+    try:
+        note_row = store.get_file_state("note", created[0])
+        att_row = store.get_file_state(ATTACHMENT_ENTITY_TYPE, "pic.png")
+    finally:
+        store.close()
+    assert note_row is not None and note_row.dirty
+    assert att_row is not None and att_row.dirty
+
+
 def test_import_routes_do_the_heavy_work_off_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

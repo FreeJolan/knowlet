@@ -100,6 +100,7 @@ from knowlet.core.sync.drainer import RuntimeNotReadyError
 from knowlet.core.sync.note_bookkeeping import (
     mark_note_delete_intent,
     mark_note_dirty_for_push,
+    sync_configured,
     unmark_note_delete_intent,
 )
 from knowlet.core.url_capture import (
@@ -7282,6 +7283,20 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
 
     def _commit_import(tmp_path: Path, runtime: ChatRuntime) -> ImportReport:
         report = _merge_uploaded_archive(tmp_path, dry_run=False)
+        # Queue the new files for Drive push like every other write
+        # route; the drainer's untracked sweep only runs once a process.
+        # One store for the batch: per-note opens cost ~12 s on 3000 notes.
+        if report.created_note_ids and sync_configured(vault.root):
+            from knowlet.core.sync.state import SyncStateStore
+
+            store = SyncStateStore(vault.root)
+            try:
+                for note_id in report.created_note_ids:
+                    mark_note_dirty_for_push(vault.root, note_id, store=store)
+            finally:
+                store.close()
+        for filename in report.written_attachments:
+            _mark_attachment_dirty_for_push(filename)
 
         # Re-index so the new notes show up in tree / search. Same DB file
         # and backend, so the live runtime.index sees the new rows as-is —
