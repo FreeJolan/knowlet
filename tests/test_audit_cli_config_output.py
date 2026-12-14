@@ -83,3 +83,37 @@ def test_config_set_coerces_against_declared_field_type(tmp_path, monkeypatch):
     assert runner.invoke(app, ["config", "set", "llm.temperature", "none"]).exit_code == 0
     assert load_config(vault.root).llm.temperature is None
     assert runner.invoke(app, ["ls"]).exit_code == 0
+
+
+# --------------------------------------------------------------- CLI-8 unreadable config
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("[llm\nmodel = 'x'\n", "line 1"),
+        ("[llm]\ntemperature = '0,7'\n", "llm.temperature"),
+    ],
+)
+def test_unreadable_config_gives_readable_error_not_traceback(tmp_path, monkeypatch, text, problem):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    config_path(vault.root).write_text(text, encoding="utf-8")
+
+    for argv in (["ls"], ["config", "show"], ["web"]):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 2, (argv, result.output)
+        _no_traceback(result)
+        assert "config.toml" in result.output
+        assert problem in result.output
+
+
+def test_doctor_reports_unreadable_config_as_failed_check(tmp_path, monkeypatch):
+    vault, _cfg = _ready_vault(tmp_path, monkeypatch)
+    config_path(vault.root).write_text("[llm\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["doctor", "--skip-llm", "--skip-embedding"])
+
+    assert result.exit_code == 1, result.output
+    _no_traceback(result)
+    assert "config" in result.output
+    assert "1 failure" in result.output

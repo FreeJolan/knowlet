@@ -52,16 +52,18 @@ from knowlet.cli._common import (
 from knowlet.cli._doctor import print_doctor, run_doctor_checks
 from knowlet.cli.chat_repl import run_chat
 from knowlet.config import (
+    ConfigLoadError,
     KnowletConfig,
     VaultNotFoundError,
     config_path,
     find_vault,
+    load_config,
     save_config,
 )
 from knowlet.core.digest_items import AmbiguousIdError
 from knowlet.core.drafts import AmbiguousDraftIdError
 from knowlet.core.embedding import make_backend
-from knowlet.core.i18n import t
+from knowlet.core.i18n import set_language, t
 from knowlet.core.index import IndexDimensionMismatchError, delete_index_db, reindex_vault
 from knowlet.core.mining.task_store import AmbiguousTaskIdError
 from knowlet.core.vault import Vault
@@ -344,7 +346,13 @@ def doctor(
         print_doctor([("fail", "vault", str(exc))])
         raise typer.Exit(code=1) from exc
     vault = Vault(vault_root)
-    cfg = load_config_or_default(vault)
+    try:
+        cfg = load_config(vault.root)
+    except ConfigLoadError as exc:
+        # Every other check needs the config; report this one as the failure.
+        print_doctor([("ok", "vault", str(vault.root)), ("fail", "config file", str(exc))])
+        raise typer.Exit(code=1) from exc
+    set_language(cfg.general.language)
     results = run_doctor_checks(vault, cfg, skip_llm=skip_llm, skip_embedding=skip_embedding)
     print_doctor(results)
     if any(r[0] == "fail" for r in results):

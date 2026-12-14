@@ -14,9 +14,9 @@ import typer
 from rich.markup import escape
 from rich.panel import Panel
 
-from knowlet.cli._common import console, err_console, resolve_vault_or_die
+from knowlet.cli._common import console, err_console, print_config_error, resolve_vault_or_die
 from knowlet.cli._sync_marks import mark_dirty
-from knowlet.config import KnowletConfig, config_path, load_config, save_config
+from knowlet.config import ConfigLoadError, KnowletConfig, config_path, load_config, save_config
 from knowlet.core.i18n import set_language, t
 from knowlet.core.note import Note
 from knowlet.core.vault import Vault
@@ -39,7 +39,11 @@ def vault_init(
     cfg_path = config_path(vault.root)
     if not cfg_path.exists():
         save_config(vault.root, KnowletConfig())
-    cfg = load_config(vault.root)
+    try:
+        cfg = load_config(vault.root)
+    except ConfigLoadError as exc:
+        print_config_error(exc)
+        raise typer.Exit(code=2) from exc
     set_language(cfg.general.language)
     console.print(
         Panel.fit(

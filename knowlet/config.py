@@ -13,7 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 CONFIG_FILENAME = "config.toml"
 VAULT_MARKER_DIR = ".knowlet"
@@ -155,10 +155,35 @@ def load_config(vault: Path) -> KnowletConfig:
     return _load_config_file(p)
 
 
+class ConfigLoadError(ValueError):
+    """A config file exists but can't be used: TOML syntax error, a value
+    of the wrong type, not UTF-8. Carries the path so every entry point can
+    say which file to fix instead of dumping a traceback."""
+
+    def __init__(self, path: Path, problem: str) -> None:
+        super().__init__(f"cannot load {path}: {problem}")
+        self.path = path
+        self.problem = problem
+
+
+def _describe_validation_error(exc: ValidationError) -> str:
+    parts = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ()))
+        parts.append(f"{loc}: {err.get('msg', 'invalid value')} (got {err.get('input')!r})")
+    return "; ".join(parts) or str(exc)
+
+
 def _load_config_file(path: Path) -> KnowletConfig:
-    with path.open("rb") as f:
-        data = tomllib.load(f)
-    return KnowletConfig.model_validate(data)
+    try:
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigLoadError(path, str(exc)) from exc
+    try:
+        return KnowletConfig.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigLoadError(path, _describe_validation_error(exc)) from exc
 
 
 def _scrub_config_for_sync(cfg: KnowletConfig) -> dict[str, Any]:
