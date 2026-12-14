@@ -249,8 +249,16 @@ export function NoteView({
   const propsCollapse = usePropertiesCollapsed(note.data?.id ?? null);
   // CM6 view + preview-scroll-container refs for split-mode sync.
   // viewRef is set once per note (key remount in MarkdownEditor) via
-  // onViewMount. previewWrapperRef hooks the [data-testid] wrapper.
+  // onViewMount, and cleared when that editor unmounts. `editorView`
+  // mirrors it as state so effects that bind to the view re-run when a
+  // new one mounts (one render after the note switch that caused it).
+  // previewWrapperRef hooks the [data-testid] wrapper.
   const editorViewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const onViewMount = useCallback((view: EditorView | null) => {
+    editorViewRef.current = view;
+    setEditorView(view);
+  }, []);
   const previewWrapperRef = useRef<HTMLDivElement | null>(null);
   // The preview pane shows the editor's body — mirror it into state when
   // we change modes / when the user clicks back into the editor pane after
@@ -898,35 +906,16 @@ export function NoteView({
   }, [viewMode]);
 
   // Split-mode scroll sync: bind only when both panes are mounted +
-  // visible. Re-runs on view-mode toggle and on note swap (the
-  // editor view-ref changes via the `key={note.data.id}` remount).
+  // visible. Re-runs on view-mode toggle and whenever a new editor view
+  // mounts (note swap remounts it via `key={note.data.id}`).
   // The detail of which pane is "active" + how lines map to elements
   // lives in `scrollSync.ts`; this effect just owns the lifetime.
   useEffect(() => {
-    if (viewMode !== "split") return;
-    if (!noteId) return;
-    let teardown: (() => void) | null = null;
-    // The CM view sets editorViewRef inside onViewMount, which fires
-    // *after* this effect's first run. Poll briefly until both refs
-    // populate. requestAnimationFrame is enough — CM mounts within
-    // a frame of the parent's commit.
-    let cancelled = false;
-    const tryAttach = () => {
-      if (cancelled) return;
-      const view = editorViewRef.current;
-      const previewEl = previewWrapperRef.current;
-      if (view && previewEl) {
-        teardown = attachScrollSync({ view, previewEl });
-        return;
-      }
-      requestAnimationFrame(tryAttach);
-    };
-    tryAttach();
-    return () => {
-      cancelled = true;
-      teardown?.();
-    };
-  }, [viewMode, noteId]);
+    if (viewMode !== "split" || !editorView) return;
+    const previewEl = previewWrapperRef.current;
+    if (!previewEl) return;
+    return attachScrollSync({ view: editorView, previewEl });
+  }, [viewMode, editorView]);
 
   // When entering preview/split mode, snapshot the latest editor body.
   // (In edit-only mode the preview isn't rendered, so we don't need to.)
@@ -1442,9 +1431,7 @@ export function NoteView({
             fetchTemplateBody={fetchTemplateBodyForSlash}
             substituteTemplate={substituteForSlash}
             templateSlashLabels={templateSlashLabels}
-            onViewMount={(view) => {
-              editorViewRef.current = view;
-            }}
+            onViewMount={onViewMount}
           />
         </div>
         {viewMode === "split" && (

@@ -23,7 +23,14 @@ import { languages } from "@codemirror/language-data";
 import { EditorSelection, type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { TemplateSummary } from "@/api/client";
 import type { TreeFolder } from "@/api/types";
@@ -197,6 +204,7 @@ export function MarkdownEditor({
   // ref so e.g. `{{title}}` substitution sees a title renamed in place.
   const latest = useRef({
     onChange,
+    onViewMount,
     getTree,
     getNoteBody,
     getTemplates,
@@ -207,6 +215,7 @@ export function MarkdownEditor({
   useLayoutEffect(() => {
     latest.current = {
       onChange,
+      onViewMount,
       getTree,
       getNoteBody,
       getTemplates,
@@ -222,6 +231,10 @@ export function MarkdownEditor({
     (next: string) => latest.current.onChange(next),
     [],
   );
+
+  // The wrapper doesn't report unmount; do it here so the parent never
+  // keeps (and attaches listeners to) a destroyed view.
+  useEffect(() => () => latest.current.onViewMount?.(null), []);
 
   const extensions = useMemo<Extension[]>(() => {
     // Collect all our domain completion sources into a single
@@ -299,9 +312,7 @@ export function MarkdownEditor({
       theme="none"
       style={{ height: "100%" }}
       // @uiw/react-codemirror fires this once after the EditorView is
-      // first constructed; null isn't passed on unmount (the wrapper
-      // doesn't expose that) so we settle for "view set when mounted,
-      // stale ref dropped by parent on next note's mount via key=".
+      // first constructed; the unmount effect above reports null.
       onCreateEditor={(view) => {
         onViewMount?.(view);
       }}

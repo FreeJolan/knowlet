@@ -8,6 +8,7 @@
  *            keyCode 229 but isComposing=false (WKWebView)
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
  *            `_templates`
+ *   - FE1-7  split-mode scroll sync keeps working after switching notes
  *   - FE1-8  adding the first tag / alias keeps the input open
  *   - FE1-9  `/` template insert fills {{date}} with the local date
  *   - FE1-10 on macOS Ctrl+N / Ctrl+P stay editor line navigation
@@ -425,6 +426,40 @@ try {
       `both aliases saved — got ${JSON.stringify(saved.aliases)}`,
     );
     await page.keyboard.press("Escape");
+  });
+
+  // ---------------- FE1-7 ----------------
+  await runTest("FE1-7 split-mode scroll sync survives switching notes", async () => {
+    const editorScrollMovesPreview = async () => {
+      await page.evaluate(() => {
+        const cm = document.querySelector('[data-testid="markdown-editor"] .cm-scroller');
+        const pv = document.querySelector('[data-testid="markdown-preview"]');
+        cm.scrollTop = 0;
+        pv.scrollTop = 0;
+      });
+      await sleep(200);
+      await page.evaluate(() => {
+        const cm = document.querySelector('[data-testid="markdown-editor"] .cm-scroller');
+        cm.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+        cm.scrollTop = 600;
+        cm.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      await sleep(300);
+      return page.evaluate(
+        () => document.querySelector('[data-testid="markdown-preview"]').scrollTop,
+      );
+    };
+    await openNote("longB");
+    await openNote("longA");
+    await page.locator('button[data-mode="split"]').click();
+    await sleep(400);
+    const first = await editorScrollMovesPreview();
+    assert(first > 50, `sync works on the first note — preview scrollTop ${first}`);
+    await openNote("longB");
+    await sleep(400);
+    const second = await editorScrollMovesPreview();
+    assert(second > 50, `sync still works after switching notes — preview scrollTop ${second}`);
+    await page.locator('button[data-mode="edit"]').click();
   });
 
   // ---------------- FE1-11 ----------------
