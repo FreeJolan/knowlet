@@ -45,7 +45,7 @@ from knowlet.chat.sediment import (
     draft_from_conversation,
 )
 from knowlet.config import KnowletConfig, find_vault, load_config
-from knowlet.core.backlinks import find_backlinks
+from knowlet.core.backlinks import Wikilink, find_backlinks, note_links
 from knowlet.core.card import Card, parse_due
 from knowlet.core.digest_items import RawInfo
 from knowlet.core.digest_sources import DigestSource, DigestSourceStore
@@ -59,7 +59,7 @@ from knowlet.core.events import (
     event_to_dict,
 )
 from knowlet.core.fsrs_wrap import initial_state, schedule_next
-from knowlet.core.graph import build_graph, read_body_via_note
+from knowlet.core.graph import build_graph
 from knowlet.core.i18n import SUPPORTED_LANGUAGES, all_keys, set_language
 from knowlet.core.index import Index, IndexDimensionMismatchError
 from knowlet.core.inline_tags import merge_with_inline_tags
@@ -4791,15 +4791,16 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         """
         metas = runtime.index.list_notes(limit=None)
 
-        def _read_body(path_str: str) -> str:
+        def _read_links(path_str: str) -> tuple[Wikilink, ...]:
             # Relative index paths keep their folder ("sub/<id>.md");
-            # mirrors `knowlet graph export`.
-            return read_body_via_note(runtime.vault.resolve_note_path_from_index(path_str))
+            # mirrors `knowlet graph export`. ``note_links`` caches per
+            # file, so reopening the graph doesn't re-read the vault.
+            return note_links(runtime.vault.resolve_note_path_from_index(path_str)).links
 
         graph = build_graph(
             metas,
             folder_for=lambda path: _indexed_folder(runtime.vault, str(path)),
-            read_body=_read_body,
+            read_links=_read_links,
         )
         return GraphPayload(
             nodes=[

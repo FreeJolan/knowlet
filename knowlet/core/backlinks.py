@@ -16,6 +16,7 @@ without further chopping.
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,6 +84,43 @@ def link_target_keys(target: str) -> tuple[str, ...]:
     return (raw,) if raw else ()
 
 
+@dataclass(frozen=True)
+class NoteLinks:
+    """What link features need from one note file."""
+
+    id: str
+    title: str
+    links: tuple[Wikilink, ...]
+
+
+# path → ((inode, mtime_ns, size), NoteLinks). Backlinks scan every note
+# on each note open and the graph does the same; re-reading + YAML-parsing
+# thousands of files each time took seconds. A stat per file tells which
+# entries are still current (an atomic save gets a new inode, so even a
+# same-size rewrite within one mtime tick is caught).
+_LINKS_CACHE: dict[Path, tuple[tuple[int, int, int], NoteLinks]] = {}
+_LINKS_CACHE_LOCK = threading.Lock()
+# Bounds memory if paths churn (deleted / renamed files leave entries).
+_LINKS_CACHE_MAX = 50_000
+
+
+def note_links(path: Path) -> NoteLinks:
+    """Id, title and wikilinks of the note at ``path``, parsed at most
+    once per version of the file. Raises like ``Note.from_file``."""
+    st = path.stat()
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _LINKS_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    note = Note.from_file(path)
+    entry = NoteLinks(id=note.id, title=note.title, links=tuple(extract_wikilinks(note.body)))
+    with _LINKS_CACHE_LOCK:
+        if len(_LINKS_CACHE) >= _LINKS_CACHE_MAX:
+            _LINKS_CACHE.clear()
+        _LINKS_CACHE[path] = (stamp, entry)
+    return entry
+
+
 def inbound_link_sources(sources: Iterable[Path]) -> dict[str, set[str]]:
     """One pass over `sources`: normalized target title → ids of the notes
     linking to it (every key from `link_target_keys`). Lets callers answer
@@ -90,10 +128,10 @@ def inbound_link_sources(sources: Iterable[Path]) -> dict[str, set[str]]:
     inbound: dict[str, set[str]] = {}
     for path in sources:
         try:
-            note = Note.from_file(path)
+            note = note_links(path)
         except Exception:  # noqa: S112 — same tolerance as find_backlinks
             continue
-        for w in extract_wikilinks(note.body):
+        for w in note.links:
             for key in link_target_keys(w.target):
                 inbound.setdefault(key, set()).add(note.id)
     return inbound
@@ -136,14 +174,14 @@ def find_backlinks(
     out: list[Backlink] = []
     for path in sources:
         try:
-            note = Note.from_file(path)
+            note = note_links(path)
         except Exception:  # noqa: S112 — see comment below
             # A malformed note shouldn't break the whole panel. Caller
             # already filtered to valid `.md` files via iter_note_paths.
             continue
         if exclude_id is not None and note.id == exclude_id:
             continue
-        for w in extract_wikilinks(note.body):
+        for w in note.links:
             if target_norm in link_target_keys(w.target):
                 out.append(
                     Backlink(

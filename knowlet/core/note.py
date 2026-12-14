@@ -419,6 +419,12 @@ _FmStatus = Literal["valid", "auto_filled", "corrupted"]
 _BOM = "\ufeff"
 
 _YAML_STR_TAG = "tag:yaml.org,2002:str"
+# libyaml's loader parses ~8x faster than the pure-Python one; every link
+# scan and reindex parses the frontmatter of every note.
+try:
+    from yaml import CSafeLoader as _SafeLoader
+except ImportError:  # PyYAML built without libyaml
+    from yaml import SafeLoader as _SafeLoader  # type: ignore[assignment]
 # Tags YAML 1.1 resolves plain scalars to besides str.
 _YAML_IMPLICIT_TAGS = frozenset(
     f"tag:yaml.org,2002:{name}" for name in ("bool", "int", "float", "null", "timestamp")
@@ -434,7 +440,7 @@ def _load_frontmatter_yaml(text: str) -> Any:
     round-trip anyway (``yes`` would come back as ``true``). As strings
     they are re-emitted quoted, which every YAML reader (Obsidian's
     included) still sees as the same property name."""
-    loader = yaml.SafeLoader(text)
+    loader = _SafeLoader(text)
     try:
         node = loader.get_single_node()
         if node is None:
@@ -445,7 +451,7 @@ def _load_frontmatter_yaml(text: str) -> Any:
                     key_node.tag = _YAML_STR_TAG
         return loader.construct_document(node)  # type: ignore[no-untyped-call]
     finally:
-        loader.dispose()  # type: ignore[no-untyped-call]
+        loader.dispose()
 
 
 def _classify_frontmatter(

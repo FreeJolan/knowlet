@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from knowlet.core.backlinks import extract_wikilinks, link_target_keys
+from knowlet.core.backlinks import Wikilink, extract_wikilinks, link_target_keys
 from knowlet.core.note import Note
 
 log = logging.getLogger(__name__)
@@ -61,7 +61,8 @@ def build_graph(
     note_metas: list[dict[str, Any]],
     *,
     folder_for: Callable[[Path], str],
-    read_body: Callable[[str], str],
+    read_body: Callable[[str], str] | None = None,
+    read_links: Callable[[str], Iterable[Wikilink]] | None = None,
 ) -> Graph:
     """Build the graph snapshot.
 
@@ -74,11 +75,26 @@ def build_graph(
       read_body: callable returning the markdown body for a given
         absolute or vault-relative path. Caller wraps `Note.from_file`
         or `Vault.read_note`.
+      read_links: alternative to ``read_body`` returning the wikilinks
+        directly — e.g. ``backlinks.note_links``, whose per-file cache
+        spares a long-running process re-reading the vault per build.
 
     Edges are deduplicated per ``(source, target)`` pair — multiple
     `[[Title]]` mentions in the same source note count as **one** edge.
     Self-edges (note linking to itself) are dropped.
     """
+    links_of: Callable[[str], Iterable[Wikilink]]
+    if read_links is not None:
+        links_of = read_links
+    elif read_body is not None:
+        body_of = read_body
+
+        def links_of(path: str) -> Iterable[Wikilink]:
+            return extract_wikilinks(body_of(path))
+
+    else:
+        raise ValueError("build_graph needs read_body or read_links")
+
     # Title → id resolution table (case + whitespace insensitive, same
     # rule as `find_backlinks`).
     title_to_id: dict[str, str] = {}
@@ -98,12 +114,12 @@ def build_graph(
         if not path:
             continue
         try:
-            body = read_body(path)
+            links = links_of(path)
         except Exception:
             log.debug("skip unreadable note while building graph: %s", path, exc_info=True)
             continue
         seen_targets: set[str] = set()
-        for w in extract_wikilinks(body):
+        for w in links:
             # `[[Foo#Heading]]` still points at note `Foo`.
             target_id = next(
                 (title_to_id[k] for k in link_target_keys(w.target) if k in title_to_id),
