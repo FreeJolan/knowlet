@@ -14,7 +14,12 @@ from typing import Any
 
 from knowlet.core.digest_items import RawInfo, RawInfoStore
 from knowlet.core.digest_sources import DigestSource, DigestSourceStore
-from knowlet.core.llm import LLMClient, response_has_output_type
+from knowlet.core.llm import (
+    LLMClient,
+    LLMResponseError,
+    max_tokens_for_full_text,
+    response_has_output_type,
+)
 from knowlet.core.mining.sources import SourceItem, fetch_source
 from knowlet.core.mining.task import SourceSpec
 from knowlet.core.note import now_iso
@@ -289,10 +294,10 @@ def _pull_rss_items(
         try:
             normalized = _normalize_rss_item(source, raw_item, item_key, llm)
         except ValueError as exc:
-            # The model answered, just not with usable JSON. Retrying this
-            # entry every pull would fail the same way, so it is recorded
-            # and marked seen; provider / network errors still abort the
-            # source so a temporary outage doesn't consume the feed.
+            # The model gave a complete answer, just not usable JSON. Retrying
+            # this entry every pull would fail the same way, so it is recorded
+            # and marked seen; provider / network errors and cut-off or empty
+            # replies still abort the source so they don't consume the feed.
             report.skipped += 1
             label = raw_item.title or raw_item.url or raw_item.item_id
             report.errors.append(f"{source.name}: entry {label!r} could not be normalized: {exc}")
@@ -405,9 +410,25 @@ Do not output Markdown fences or commentary.
     response = llm.chat(
         messages=[{"role": "user", "content": prompt}],
         tools=None,
+        max_tokens=max_tokens_for_full_text(llm, item.content[:MAX_CONTENT_CHARS]),
         temperature=0.2,
     )
+    _raise_if_unusable_reply(response)
     return _parse_json_object(response.content)
+
+
+def _raise_if_unusable_reply(response: Any) -> None:
+    """A cut-off or empty reply says nothing about the entry, so it raises
+    LLMResponseError (aborts the source, entry stays unseen) rather than
+    ValueError (entry recorded as unusable and marked seen). A content-filter
+    cut-off is about the entry itself and would repeat on every pull."""
+    reason = getattr(response, "incomplete_reason", None)
+    if getattr(response, "incomplete", False):
+        if reason == "content_filter":
+            raise ValueError("the model's content filter stopped the reply")
+        raise LLMResponseError(f"LLM reply was cut off ({reason or 'incomplete'})")
+    if not (getattr(response, "content", "") or "").strip():
+        raise LLMResponseError("LLM returned an empty reply")
 
 
 def _run_prompt_source(source: DigestSource, llm: LLMClient) -> dict[str, Any]:
