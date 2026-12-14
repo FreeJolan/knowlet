@@ -143,12 +143,12 @@ fn desktop_set_digest_status(
     state: tauri::State<'_, DesktopState>,
     status: String,
 ) -> Result<(), String> {
-    update_digest_menu_status(&app, &status)?;
-    *state
+    state
         .digest_status
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = status;
-    Ok(())
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone_from(&status);
+    update_digest_menu_status(&app, &status)
 }
 
 #[tauri::command]
