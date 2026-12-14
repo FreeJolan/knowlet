@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.0.27] - 2026-12-14
+## [0.0.27] - 2026-12-15
 
 Bug fix release from a second full-codebase review: a smoother desktop
 launch, Drive sync data-safety fixes, and about 75 other fixes.
@@ -72,6 +72,8 @@ Editor and app
 - Adding the first tag or alias keeps the input open, `{{date}}` uses the
   local date, and on macOS Ctrl+N / Ctrl+P move the cursor again instead of
   opening New Document and the palette.
+- Typing in the template or New Document dialog no longer jumps into the
+  title field when the app is busy.
 - File-tree rename, move and delete failures, and refused draft, quick
   action and AI settings saves, now say why.
 - Digest review: a draft generated for one item no longer appears on
