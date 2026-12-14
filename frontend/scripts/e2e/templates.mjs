@@ -113,6 +113,41 @@ try {
     assert(/daily/.test(h1), `NoteView should show daily template — got "${h1}"`);
   });
 
+  await runTest("a late title auto-focus does not pull typing out of the body field", async () => {
+    // On a busy main thread the dialog's "focus the title" timer can fire
+    // after the user already clicked into the body; their typing then went
+    // into the title (CI saw a title of "weekly# {{title}}  -"). Stretch
+    // that short timer so the race is deterministic.
+    await page.evaluate(() => {
+      const original = window.setTimeout;
+      window.__knowletOriginalSetTimeout = original;
+      window.setTimeout = (fn, ms, ...args) =>
+        original(fn, typeof ms === "number" && ms >= 30 && ms <= 100 ? 1200 : ms, ...args);
+    });
+    try {
+      await page.locator('[data-testid="activity-bar-templates"]').click();
+      await page.click('[data-testid="template-tree-new-template"]');
+      await page
+        .locator('[data-testid="template-create-dialog"]')
+        .waitFor({ state: "visible", timeout: 3000 });
+      await page.locator('[data-testid="template-title"]').fill("late focus");
+      const bodyField = page.locator('[data-testid="template-body"]');
+      await bodyField.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.waitForTimeout(1500); // the stretched timer fires here
+      await page.keyboard.type("typed in body");
+      const title = await page.locator('[data-testid="template-title"]').inputValue();
+      const body = await bodyField.inputValue();
+      assert(title === "late focus", `title keeps what was typed into it — got ${JSON.stringify(title)}`);
+      assert(body.includes("typed in body"), `typing lands in the body — got ${JSON.stringify(body)}`);
+    } finally {
+      await page.evaluate(() => {
+        window.setTimeout = window.__knowletOriginalSetTimeout;
+      });
+      await page.locator('[data-testid="template-create-cancel"]').click();
+    }
+  });
+
   await runTest("'+ Template' opens dedicated template creation", async () => {
     await page.locator('[data-testid="activity-bar-templates"]').click();
     await page.waitForTimeout(200);

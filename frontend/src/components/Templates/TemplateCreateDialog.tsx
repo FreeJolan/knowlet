@@ -7,6 +7,7 @@ import { createTemplate } from "@/api/client";
 import type { NoteFull, NoteKind } from "@/api/types";
 import { KindChip } from "@/components/KindChip";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { focusUnlessEditingElsewhere } from "@/lib/focusField";
 import { imeSafeKeyHandler } from "@/lib/imeSafe";
 import { QK } from "@/lib/queryClient";
 
@@ -41,7 +42,7 @@ export function TemplateCreateDialog({
     setTitle("");
     setKind("knowledge");
     setBody("# {{title}}\n\n");
-    const handle = window.setTimeout(() => titleRef.current?.focus(), 50);
+    const handle = window.setTimeout(() => focusUnlessEditingElsewhere(titleRef.current), 50);
     return () => window.clearTimeout(handle);
   }, [open]);
 
