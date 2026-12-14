@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from knowlet.core.note import Note, now_iso
+from knowlet.core.note import Note, is_safe_note_id, now_iso
 from knowlet.core.sync.files import download_file, list_appdata_revisions
 from knowlet.core.sync.push import (
     ATTACHMENT_ENTITY_TYPE,
@@ -125,6 +125,10 @@ def _restore_note(
     note = Note.from_text(raw)
     if entity_id:
         note.id = entity_id
+    # The id becomes the ``<id>.md`` filename and comes from a Drive
+    # file name, i.e. external input: refuse anything path-like.
+    if not is_safe_note_id(note.id):
+        return False
     try:
         vault.write_note(note, folder=note.folder)
     except ValueError:
