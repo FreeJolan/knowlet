@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
 from pathlib import Path
+from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from knowlet.config import KnowletConfig, save_config
@@ -181,3 +184,45 @@ def test_import_restores_a_note_that_only_exists_in_trash(tmp_path: Path) -> Non
     got = client.get(f"/api/notes/{note.id}")
     assert got.status_code == 200, got.text
     assert got.json()["body"] == "recover me"
+
+
+def test_import_routes_do_the_heavy_work_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unzip, merge and reindex block for seconds on big imports; on the
+    # event loop they froze every other route (/api/health took 22 s).
+    import knowlet.core.index as index_mod
+    import knowlet.core.portability as portability_mod
+
+    on_loop: dict[str, bool] = {}
+
+    def _spy(label: str, real: Any) -> Any:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop[label] = False
+            else:
+                on_loop[label] = True
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", _spy("extract", zipfile.ZipFile.extractall))
+    monkeypatch.setattr(
+        portability_mod, "merge_directory", _spy("merge", portability_mod.merge_directory)
+    )
+    monkeypatch.setattr(index_mod, "reindex_vault", _spy("reindex", index_mod.reindex_vault))
+    client, _v = _client(tmp_path)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("foo.md", "# foo\n")
+    payload = buf.getvalue()
+
+    r = client.post("/api/vault/import-preview", files={"file": ("a.zip", payload)})
+    assert r.status_code == 200, r.text
+    assert on_loop == {"extract": False, "merge": False}
+    on_loop.clear()
+    r = client.post("/api/vault/import", files={"file": ("a.zip", payload)})
+    assert r.status_code == 200, r.text
+    assert on_loop == {"extract": False, "merge": False, "reindex": False}

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -67,6 +68,7 @@ from knowlet.core.mining.runner import reset_task_state, run_task
 from knowlet.core.mining.scheduler import MiningScheduler
 from knowlet.core.mining.task import MiningTask, Schedule, SourceSpec
 from knowlet.core.note import Note, is_safe_note_id
+from knowlet.core.portability import ImportReport
 from knowlet.core.quick_actions import (
     CreateNoteParams,
     QuickAction,
@@ -7244,18 +7246,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         sibling-vault restore use ``knowlet vault import --mode
         restore`` on the CLI.
         """
-        from knowlet.core.portability import merge_into_vault
-
         tmp_path = await _spool_import_upload(file)
-        try:
-            walk_root = _unpack_for_merge(tmp_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        try:
-            report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=True)
-            return _import_report_to_json(report)
-        finally:
-            shutil_rmtree_safe(walk_root)
+        # Only the upload spooling is async; the rest blocks on disk
+        # (and, for the commit, on embeddings) — keep it off the loop.
+        report = await run_in_threadpool(_merge_uploaded_archive, tmp_path, dry_run=True)
+        return _import_report_to_json(report)
 
     @app.post("/api/vault/import")
     async def vault_import_endpoint(
@@ -7266,17 +7261,27 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         ``imported/YYYY-MM-DD/`` of the current vault. ID collisions
         skip (the live note wins); title collisions get an
         ``(imported)`` suffix."""
+        tmp_path = await _spool_import_upload(file)
+        report = await run_in_threadpool(_commit_import, tmp_path, runtime)
+        return _import_report_to_json(report)
+
+    def _merge_uploaded_archive(tmp_path: Path, *, dry_run: bool) -> ImportReport:
+        """Unzip the spooled upload, merge it, clean up. Blocking: the
+        import routes run it in the threadpool (a 3000-note import on
+        the event loop stalled every route for ~20 s)."""
         from knowlet.core.portability import merge_into_vault
 
-        tmp_path = await _spool_import_upload(file)
         try:
             walk_root = _unpack_for_merge(tmp_path)
         finally:
             tmp_path.unlink(missing_ok=True)
         try:
-            report = merge_into_vault(source_dir=walk_root, vault=vault, dry_run=False)
+            return merge_into_vault(source_dir=walk_root, vault=vault, dry_run=dry_run)
         finally:
             shutil_rmtree_safe(walk_root)
+
+    def _commit_import(tmp_path: Path, runtime: ChatRuntime) -> ImportReport:
+        report = _merge_uploaded_archive(tmp_path, dry_run=False)
 
         # Re-index so the new notes show up in tree / search. Same DB file
         # and backend, so the live runtime.index sees the new rows as-is —
@@ -7293,7 +7298,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             note_paths=list(runtime.vault.iter_note_paths()),
             vault=runtime.vault,
         )
-        return _import_report_to_json(report)
+        return report
 
     def shutil_rmtree_safe(p: Path) -> None:
         import shutil as _shutil
