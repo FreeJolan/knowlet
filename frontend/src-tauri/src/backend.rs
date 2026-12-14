@@ -11,6 +11,10 @@ use serde::Serialize;
 
 const LOOPBACK_HOST: &str = "127.0.0.1";
 pub(crate) const VAULT_MARKER_DIR: &str = ".knowlet";
+/// Files `knowlet vault init` writes into the marker dir (config.toml since
+/// the first release, vault.json since vault identities).
+const VAULT_STATE_FILES: &[&str] = &["config.toml", "vault.json"];
+const KNOWLET_HOME_ENV: &str = "KNOWLET_HOME";
 const EMPTY_DIR_IGNORED_ENTRIES: &[&str] = &[".DS_Store", ".localized", "Icon\r"];
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 // Must cover uvicorn's graceful-shutdown timeout (5s, knowlet/cli/main.py)
@@ -54,6 +58,13 @@ pub struct NewVaultPreview {
 }
 
 pub fn validate_vault_dir(path: &Path) -> Result<PathBuf, String> {
+    validate_vault_dir_with_home(path, knowlet_home().as_deref())
+}
+
+fn validate_vault_dir_with_home(
+    path: &Path,
+    knowlet_home: Option<&Path>,
+) -> Result<PathBuf, String> {
     if !path.exists() {
         return Err(format!("vault path does not exist: {}", path.display()));
     }
@@ -73,7 +84,14 @@ pub fn validate_vault_dir(path: &Path) -> Result<PathBuf, String> {
             VAULT_MARKER_DIR
         ));
     }
-    if let Some(ancestor) = find_vault_ancestor(&resolved) {
+    if is_knowlet_home(&marker, knowlet_home) {
+        // Opening (or trashing) the home folder as a vault is never intended.
+        return Err(format!(
+            "selected directory is not a knowlet vault: {} holds Knowlet's global settings",
+            marker.display()
+        ));
+    }
+    if let Some(ancestor) = find_vault_ancestor(&resolved, knowlet_home) {
         return Err(format!(
             "nested vaults are not supported: {} is inside {}",
             resolved.display(),
@@ -84,7 +102,7 @@ pub fn validate_vault_dir(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn preview_new_vault(parent: &Path, name: &str) -> NewVaultPreview {
-    match new_vault_target_state(parent, name) {
+    match new_vault_target_state(parent, name, knowlet_home().as_deref()) {
         Ok(state) => state.into_preview(),
         Err(message) => NewVaultPreview {
             status: NewVaultPreviewStatus::Invalid,
@@ -133,7 +151,7 @@ pub fn create_vault_dir_with_initializer(
     allow_existing_empty: bool,
     initializer: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let state = new_vault_target_state(parent, name)?;
+    let state = new_vault_target_state(parent, name, knowlet_home().as_deref())?;
     match state.kind {
         NewVaultTargetKind::Ready => {
             fs::create_dir(&state.target).map_err(|err| {
@@ -277,7 +295,11 @@ impl NewVaultTargetState {
     }
 }
 
-fn new_vault_target_state(parent: &Path, name: &str) -> Result<NewVaultTargetState, String> {
+fn new_vault_target_state(
+    parent: &Path,
+    name: &str,
+    knowlet_home: Option<&Path>,
+) -> Result<NewVaultTargetState, String> {
     let name = normalize_vault_name(name)?;
     if !parent.exists() {
         return Err(format!(
@@ -294,7 +316,7 @@ fn new_vault_target_state(parent: &Path, name: &str) -> Result<NewVaultTargetSta
     let parent = parent
         .canonicalize()
         .map_err(|err| format!("failed to resolve vault parent folder: {err}"))?;
-    if let Some(ancestor) = vault_dir_at_or_above(&parent) {
+    if let Some(ancestor) = vault_dir_at_or_above(&parent, knowlet_home) {
         return Err(format!(
             "nested vaults are not supported: {} is inside {}",
             parent.display(),
@@ -397,26 +419,52 @@ fn suggest_available_vault_name(parent: &Path, base_name: &str) -> Option<String
     None
 }
 
-fn vault_dir_at_or_above(path: &Path) -> Option<PathBuf> {
-    let mut current = Some(path);
-    while let Some(candidate) = current {
-        if candidate.join(VAULT_MARKER_DIR).is_dir() {
-            return Some(candidate.to_path_buf());
-        }
-        current = candidate.parent();
-    }
-    None
+fn vault_dir_at_or_above(path: &Path, knowlet_home: Option<&Path>) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|candidate| is_initialized_vault(candidate, knowlet_home))
+        .map(Path::to_path_buf)
 }
 
-fn find_vault_ancestor(path: &Path) -> Option<PathBuf> {
-    let mut current = path.parent();
-    while let Some(candidate) = current {
-        if candidate.join(VAULT_MARKER_DIR).is_dir() {
-            return Some(candidate.to_path_buf());
-        }
-        current = candidate.parent();
+fn find_vault_ancestor(path: &Path, knowlet_home: Option<&Path>) -> Option<PathBuf> {
+    vault_dir_at_or_above(path.parent()?, knowlet_home)
+}
+
+/// Whether an enclosing folder is a vault for the nested-vault check. A bare
+/// `.knowlet/` is not enough: the documented global settings dir
+/// `~/.knowlet/` (wiki_schema.md) would make every vault under the home
+/// folder look nested. `knowlet vault init` always writes these files.
+fn is_initialized_vault(dir: &Path, knowlet_home: Option<&Path>) -> bool {
+    let marker = dir.join(VAULT_MARKER_DIR);
+    marker.is_dir()
+        && VAULT_STATE_FILES
+            .iter()
+            .any(|file| marker.join(file).is_file())
+        && !is_knowlet_home(&marker, knowlet_home)
+}
+
+fn is_knowlet_home(marker: &Path, knowlet_home: Option<&Path>) -> bool {
+    let Some(home) = knowlet_home.and_then(|home| home.canonicalize().ok()) else {
+        return false;
+    };
+    marker.canonicalize().is_ok_and(|marker| marker == home)
+}
+
+/// Mirrors `knowlet_home()` in knowlet/core/ai/layers.py.
+fn knowlet_home() -> Option<PathBuf> {
+    knowlet_home_from(std::env::var_os(KNOWLET_HOME_ENV), std::env::var_os("HOME"))
+}
+
+fn knowlet_home_from(knowlet_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let home = home.filter(|value| !value.is_empty()).map(PathBuf::from);
+    let Some(knowlet_home) = knowlet_home.filter(|value| !value.is_empty()) else {
+        return home.map(|home| home.join(VAULT_MARKER_DIR));
+    };
+    let knowlet_home = PathBuf::from(knowlet_home);
+    // Python's Path.expanduser(): a leading `~` component means $HOME.
+    match knowlet_home.strip_prefix("~") {
+        Ok(rest) => home.map(|home| home.join(rest)),
+        Err(_) => Some(knowlet_home),
     }
-    None
 }
 
 pub fn find_available_port() -> Result<u16, String> {
@@ -1082,13 +1130,113 @@ mod tests {
         let dir = tempdir().unwrap();
         let outer = dir.path().join("outer");
         let inner = outer.join("inner");
-        fs::create_dir_all(outer.join(".knowlet")).unwrap();
+        make_initialized_vault(&outer);
         fs::create_dir_all(inner.join(".knowlet")).unwrap();
 
         let err = super::validate_vault_dir(&inner).unwrap_err();
 
         assert!(err.contains("nested"));
         assert!(err.contains("outer"));
+    }
+
+    /// A temp stand-in for the user's home folder holding the documented
+    /// global settings dir `~/.knowlet/` (wiki_schema.md only, no vault state).
+    fn home_with_global_knowlet_dir(root: &Path) -> std::path::PathBuf {
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".knowlet")).unwrap();
+        fs::write(home.join(".knowlet").join("wiki_schema.md"), "# global").unwrap();
+        home
+    }
+
+    fn make_initialized_vault(path: &Path) {
+        fs::create_dir_all(path.join(".knowlet")).unwrap();
+        fs::write(path.join(".knowlet").join("config.toml"), "").unwrap();
+    }
+
+    #[test]
+    fn vault_under_home_with_global_knowlet_dir_is_not_nested() {
+        let dir = tempdir().unwrap();
+        let home = home_with_global_knowlet_dir(dir.path());
+        let vault = home.join("Documents").join("Notes");
+        make_initialized_vault(&vault);
+
+        let opened = super::validate_vault_dir(&vault).unwrap();
+
+        assert_eq!(opened, vault.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn new_vault_under_home_with_global_knowlet_dir_can_be_created() {
+        let dir = tempdir().unwrap();
+        let home = home_with_global_knowlet_dir(dir.path());
+        let documents = home.join("Documents");
+        fs::create_dir_all(&documents).unwrap();
+
+        let preview = super::preview_new_vault(&documents, "Notes");
+
+        assert_eq!(
+            preview.status,
+            super::NewVaultPreviewStatus::Ready,
+            "{}",
+            preview.message
+        );
+        assert!(preview.can_create);
+    }
+
+    #[test]
+    fn knowlet_home_is_never_an_enclosing_vault() {
+        // Even a ~/.knowlet that happens to hold a config.toml is the global
+        // settings dir, not a vault around everything in the home folder.
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        make_initialized_vault(&home);
+        let knowlet_home = home.join(".knowlet");
+        let vault = home.join("Documents").join("Notes");
+        make_initialized_vault(&vault);
+
+        let opened = super::validate_vault_dir_with_home(&vault, Some(&knowlet_home)).unwrap();
+        let state =
+            super::new_vault_target_state(&home.join("Documents"), "Research", Some(&knowlet_home))
+                .unwrap();
+
+        assert_eq!(opened, vault.canonicalize().unwrap());
+        assert_eq!(state.kind, super::NewVaultTargetKind::Ready);
+    }
+
+    #[test]
+    fn home_folder_itself_is_not_a_vault() {
+        let dir = tempdir().unwrap();
+        let home = home_with_global_knowlet_dir(dir.path());
+
+        let err =
+            super::validate_vault_dir_with_home(&home, Some(&home.join(".knowlet"))).unwrap_err();
+
+        assert!(err.contains("not a knowlet vault"), "{err}");
+    }
+
+    #[test]
+    fn knowlet_home_follows_the_cli_resolution() {
+        let resolve = |knowlet_home: Option<&str>, home: Option<&str>| {
+            super::knowlet_home_from(knowlet_home.map(Into::into), home.map(Into::into))
+        };
+
+        assert_eq!(
+            resolve(None, Some("/Users/x")),
+            Some("/Users/x/.knowlet".into())
+        );
+        assert_eq!(
+            resolve(Some(""), Some("/Users/x")),
+            Some("/Users/x/.knowlet".into())
+        );
+        assert_eq!(
+            resolve(Some("/opt/knowlet"), Some("/Users/x")),
+            Some("/opt/knowlet".into())
+        );
+        assert_eq!(
+            resolve(Some("~/config/knowlet"), Some("/Users/x")),
+            Some("/Users/x/config/knowlet".into())
+        );
+        assert_eq!(resolve(None, None), None);
     }
 
     #[test]
@@ -1147,8 +1295,9 @@ mod tests {
             .unwrap();
         let port = super::find_available_port().unwrap();
 
-        let err = super::wait_for_backend_health(&mut child, port, Duration::from_secs(1), &log, "t")
-            .unwrap_err();
+        let err =
+            super::wait_for_backend_health(&mut child, port, Duration::from_secs(1), &log, "t")
+                .unwrap_err();
 
         assert!(err.contains("exited before health check passed"));
         assert!(err.contains("backend exploded"));
@@ -1420,7 +1569,7 @@ mod tests {
     fn rejects_new_vault_inside_existing_vault() {
         let dir = tempdir().unwrap();
         let outer = dir.path().join("outer");
-        fs::create_dir_all(outer.join(".knowlet")).unwrap();
+        make_initialized_vault(&outer);
 
         let err = super::create_vault_dir_with_initializer(&outer, "nested", false, |_| Ok(()))
             .unwrap_err();
