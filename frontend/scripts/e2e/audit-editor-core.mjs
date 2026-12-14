@@ -1,0 +1,333 @@
+/**
+ * Regression suite for the 2026-12 editor-core audit batch.
+ *
+ * Covers:
+ *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
+ *            `_templates`
+ */
+
+import {
+  assert,
+  assertConsoleClean,
+  exitAfter,
+  runTest as runFixtureTest,
+  setupTestEnv,
+} from "./_fixture.mjs";
+
+// E2E_ONLY=<substring> runs just the matching scenarios while iterating.
+const only = process.env.E2E_ONLY;
+const runTest = (name, fn) =>
+  !only || name.includes(only) ? runFixtureTest(name, fn) : Promise.resolve();
+
+const PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function longBody(tag) {
+  const s = [];
+  for (let i = 1; i <= 8; i++) {
+    s.push(`## ${tag}H${i}`);
+    for (let j = 1; j <= 8; j++) s.push(`${tag} section ${i} para ${j}.`);
+  }
+  return s.join("\n");
+}
+
+const env = await setupTestEnv({
+  notes: [
+    { title: "remount-discuss", body: "discuss seed" },
+    { title: "remount-rail", body: "rail seed" },
+    { title: "remount-width", body: "width seed" },
+    { title: "remount-tab", body: "tab seed" },
+    { title: "tab-other", body: "other body" },
+    { title: "split-typing", body: "split seed" },
+    { title: "upload-src", body: "upload seed" },
+    { title: "upload-away", body: "away body" },
+    { title: "tpl-target", body: "tpl seed" },
+    { title: "slowtpl", body: "SLOW TEMPLATE BODY", folder: "_templates" },
+    { title: "datetpl", body: "date={{date}}", folder: "_templates" },
+    { title: "date-target", body: "date seed" },
+    { title: "ime-title", body: "ime body" },
+    { title: "tplRoot", body: "root template", folder: "_templates" },
+    { title: "tplNested", body: "nested template", folder: "_templates/sub" },
+    { title: "longA", body: longBody("A") },
+    { title: "longB", body: longBody("B") },
+    { title: "untagged", body: "no tags here" },
+    { title: "unaliased", body: "no aliases here" },
+    { title: "emacs-keys", body: "line one\nline two\nline three" },
+    { title: "fail-note", body: "fail body", folder: "fail-src" },
+  ],
+  folders: ["fail-src", "fail-dst"],
+  language: "en",
+});
+const { page, baseURL, teardown } = env;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Route handlers can outlive the test that installed them; a late
+ *  continue / fulfill on a settled route must not crash the suite. */
+function safeRoute(handler) {
+  return async (route) => {
+    try {
+      await handler(route);
+    } catch {
+      // route already handled / page torn down
+    }
+  };
+}
+
+function treeRow(title, p = page) {
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return p
+    .locator('[role="tree"] .group')
+    .filter({ hasText: new RegExp(`^${escaped}$`) })
+    .first();
+}
+
+function editor(p = page) {
+  return p.locator('[data-testid="markdown-editor"] .cm-content');
+}
+
+async function openNote(title, p = page) {
+  const row = treeRow(title, p);
+  await row.waitFor({ state: "visible", timeout: 3000 });
+  await row.click();
+  await p
+    .locator('[data-testid="note-title"]')
+    .filter({ hasText: title })
+    .waitFor({ state: "visible", timeout: 3000 });
+  await editor(p).waitFor({ state: "visible", timeout: 3000 });
+}
+
+/** Click into the editor and put the caret at the end of the doc. */
+async function caretToEnd(p = page) {
+  await editor(p).click();
+  await p.keyboard.press("ControlOrMeta+End");
+}
+
+async function editorText(p = page) {
+  return (await editor(p).first().textContent()) ?? "";
+}
+
+async function flatTree() {
+  const r = await page.request.get(`${baseURL}/api/tree`);
+  const tree = await r.json();
+  const flat = [];
+  const walk = (node) => {
+    for (const n of node.notes ?? []) flat.push(n);
+    for (const f of node.folders ?? []) walk(f);
+  };
+  walk(tree);
+  return { tree, flat };
+}
+
+async function noteIdByTitle(title) {
+  const { flat } = await flatTree();
+  const hit = flat.find((n) => n.title === title);
+  if (!hit) throw new Error(`note "${title}" not in tree`);
+  return hit.id;
+}
+
+async function serverNote(id) {
+  const r = await page.request.get(`${baseURL}/api/notes/${id}`);
+  return r.json();
+}
+
+async function waitForServer(id, pred, timeoutMs, label) {
+  const t0 = Date.now();
+  let snap = null;
+  while (Date.now() - t0 < timeoutMs) {
+    snap = await serverNote(id);
+    if (pred(snap)) return snap;
+    await sleep(150);
+  }
+  throw new Error(
+    `timed out waiting for ${label}; server has ${JSON.stringify({
+      title: snap?.title,
+      body: snap?.body,
+      tags: snap?.tags,
+      aliases: snap?.aliases,
+    })}`,
+  );
+}
+
+async function waitForEditor(pred, timeoutMs, label, p = page) {
+  const t0 = Date.now();
+  let text = "";
+  while (Date.now() - t0 < timeoutMs) {
+    if ((await editor(p).count()) > 0) {
+      text = await editorText(p);
+      if (pred(text)) return text;
+    }
+    await sleep(60);
+  }
+  throw new Error(`timed out waiting for ${label}; editor shows ${JSON.stringify(text)}`);
+}
+
+/** Delay every note PUT by `ms` so a test can act inside the round trip. */
+async function slowNotePuts(ms) {
+  const handler = safeRoute(async (route) => {
+    if (route.request().method() === "PUT") await sleep(ms);
+    await route.continue();
+  });
+  await page.route("**/api/notes/*", handler);
+  return () => page.unroute("**/api/notes/*", handler);
+}
+
+function discussPane() {
+  return page.locator('[data-testid="discuss-pane"]');
+}
+
+async function setDiscussOpen(open) {
+  if (((await discussPane().count()) > 0) === open) return;
+  await page.keyboard.press("Meta+j");
+  await discussPane().waitFor({ state: open ? "visible" : "detached", timeout: 3000 });
+}
+
+async function conflictShown() {
+  return (await page.locator('[data-testid="note-conflict-notice"]').count()) > 0;
+}
+
+async function blurActive(p = page) {
+  await p.evaluate(() => {
+    const a = document.activeElement;
+    if (a instanceof HTMLElement) a.blur();
+  });
+}
+
+/** Text of the editor as soon as it is showing note `title`. */
+async function firstEditorTextOf(title, timeoutMs) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const heading = page.locator('[data-testid="note-title"]').filter({ hasText: title });
+    if ((await heading.count()) > 0 && (await editor().count()) > 0) {
+      return editorText();
+    }
+    await sleep(20);
+  }
+  throw new Error(`editor for "${title}" never showed`);
+}
+
+/** Type " ABC" into `title`, start its save (still in flight when this
+ *  returns), run `disrupt`, then type " XYZ" right away — before that
+ *  save lands — and check both reach disk without a conflict. */
+async function typeAcrossDisruption(title, disrupt) {
+  await openNote(title);
+  const id = await noteIdByTitle(title);
+  const restore = await slowNotePuts(2500);
+  try {
+    await caretToEnd();
+    await page.keyboard.type(" ABC", { delay: 10 });
+    // Past the 800 ms autosave debounce: the PUT is now in flight.
+    await sleep(900);
+    await disrupt();
+    // Whatever the editor first shows must already hold the typed text.
+    const shown = await firstEditorTextOf(title, 4000);
+    assert(shown.includes("seed ABC"), `editor kept typed text — got ${JSON.stringify(shown)}`);
+    await caretToEnd();
+    await page.keyboard.type(" XYZ", { delay: 10 });
+    await blurActive();
+    const saved = await waitForServer(
+      id,
+      (n) => n.body.includes("ABC") && n.body.includes("XYZ"),
+      8000,
+      "both edits on disk",
+    );
+    assert(
+      /seed ABC XYZ$/.test(saved.body),
+      `both edits saved in order — got ${JSON.stringify(saved.body)}`,
+    );
+    assert(!(await conflictShown()), "no false changed-on-disk conflict notice");
+  } finally {
+    await restore();
+  }
+}
+
+async function pasteImage(p = page) {
+  await p.evaluate(async (b64) => {
+    const target = document.querySelector('[data-testid="markdown-editor"] .cm-content');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([new Blob([bytes], { type: "image/png" })], "pasted.png", {
+      type: "image/png",
+    });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    target.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+    );
+  }, PNG_BASE64);
+}
+
+/** Type `/<query>` on a fresh line and accept the first template match. */
+async function slashInsert(query, p = page) {
+  await caretToEnd(p);
+  await p.keyboard.press("Enter");
+  await p.keyboard.type("/", { delay: 30 });
+  const popup = p.locator(".cm-tooltip-autocomplete").first();
+  await popup.waitFor({ state: "visible", timeout: 3000 });
+  await p.keyboard.type(query, { delay: 30 });
+  // Accept only once the list is filtered down to the template: before
+  // that, CodeMirror may still be applying the typed query.
+  await p.waitForFunction(
+    (q) => {
+      const items = document.querySelectorAll(".cm-tooltip-autocomplete li");
+      return items.length === 1 && items[0].textContent.includes(q);
+    },
+    query,
+    { timeout: 3000, polling: 50 },
+  );
+  await sleep(300);
+  await p.keyboard.press("Enter");
+}
+
+/** A second browser context on the same backend (own clock / platform). */
+async function extraPage(contextOptions, initScript) {
+  const ctx = await env.browser.newContext({
+    viewport: { width: 1400, height: 900 },
+    ...contextOptions,
+  });
+  if (initScript) await ctx.addInitScript(initScript);
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push({ type: "error", text: m.text() });
+  });
+  p.on("pageerror", (e) => errors.push({ type: "pageerror", text: String(e) }));
+  return { ctx, p, errors };
+}
+
+try {
+  await page.goto(baseURL, { waitUntil: "networkidle" });
+  await page.waitForTimeout(500);
+
+  // ---------------- FE1-6 ----------------
+  await runTest("FE1-6 a top-level drop in the Templates tab stays inside _templates", async () => {
+    await page.locator('[data-testid="activity-bar-templates"]').click();
+    await treeRow("tplNested").waitFor({ state: "visible", timeout: 3000 });
+    await treeRow("tplNested").dragTo(treeRow("tplRoot"));
+    await sleep(1000);
+    const { tree } = await flatTree();
+    const atVaultRoot = tree.notes.some((n) => n.title === "tplNested");
+    const tpl = tree.folders.find((f) => f.name === "_templates");
+    const inTemplates = (tpl?.notes ?? []).some((n) => n.title === "tplNested");
+    assert(!atVaultRoot, "template not moved to the vault root");
+    assert(
+      inTemplates,
+      `template moved to the top of _templates — _templates has ${JSON.stringify(
+        (tpl?.notes ?? []).map((n) => n.title),
+      )}`,
+    );
+    await treeRow("tplNested").waitFor({ state: "visible", timeout: 3000 });
+    await page.locator('[data-testid="activity-bar-notes"]').click();
+  });
+
+  await runTest("console is clean", async () => {
+    // FE1-11 provokes failed requests on purpose.
+    assertConsoleClean(env, {
+      allowMessages: [/status of 500/],
+    });
+  });
+} finally {
+  await teardown();
+  exitAfter();
+}

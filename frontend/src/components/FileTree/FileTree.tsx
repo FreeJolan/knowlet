@@ -514,7 +514,9 @@ export function FileTree({
     parentId: string | null;
     index: number;
   }) => {
-    const targetFolderPath = parentNode?.data.folderPath ?? "";
+    // A top-level drop lands in the visible root, which is the pinned
+    // folder (Templates tab), not the vault root.
+    const targetFolderPath = parentNode?.data.folderPath ?? rootFolderPath ?? "";
     if (parentNode && parentNode.data.kind !== "folder") return;
     for (const dragId of dragIds) {
       const node = treeRef.current?.get(dragId);
