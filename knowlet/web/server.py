@@ -1594,7 +1594,14 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                     state.runtime.index.close()
                 index_mod.delete_index_db(vault.db_path)
             state.recover_from_bootstrap_error()
-            return {"changed": 0, "deleted": 0, "unchanged": 0, "skipped": [], "recovered": True}
+            return {
+                "changed": 0,
+                "deleted": 0,
+                "unchanged": 0,
+                "skipped": [],
+                "reassigned": [],
+                "recovered": True,
+            }
         runtime = runtime_dep()
         v = runtime.vault
         cfg = runtime.config
@@ -1636,6 +1643,11 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             "unchanged": result.unchanged,
             # Note files that exist but couldn't be read (kept as indexed).
             "skipped": [str(path) for path, _reason in result.skipped],
+            # Files that duplicated another note's id and got their own.
+            "reassigned": [
+                {"path": str(path), "old_id": old_id, "new_id": new_id}
+                for path, old_id, new_id in result.reassigned
+            ],
         }
 
     @app.post("/api/system/doctor")

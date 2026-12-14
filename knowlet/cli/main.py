@@ -329,6 +329,12 @@ def reindex(
         f"reindex done: {result.changed} updated, {result.deleted} removed, "
         f"{result.unchanged} unchanged"
     )
+    for path, old_id, new_id in result.reassigned:
+        console.print(
+            f"[yellow]{escape(str(path))} duplicated note {old_id}; gave it its own id {new_id}"
+            "[/yellow]",
+            soft_wrap=True,
+        )
     if result.skipped:
         # Exit non-zero: these notes are not (re)indexed and scripts
         # running `knowlet reindex` must notice.

@@ -182,6 +182,8 @@ def bootstrap_chat(
         report.reindex_skipped = [path for path, _reason in reindexed.skipped]
         for path, reason in reindexed.skipped:
             logger.warning("reindex skipped unreadable note %s (%s)", path, reason)
+        for path, old_id, new_id in reindexed.reassigned:
+            logger.warning("reindex gave %s id %s; it duplicated note %s", path, new_id, old_id)
 
     idx = Index(vault.db_path, backend)
     idx.connect()

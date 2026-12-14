@@ -2,8 +2,9 @@
 
 Each test fails against the pre-fix code: the startup reindex
 rewriting id-less notes wholesale without a backup (CORE-5) and
-corrupted notes being deleted + re-added on every reindex (CORE-6) and
-unreadable notes being silently dropped from the index (CLI-6).
+corrupted notes being deleted + re-added on every reindex (CORE-6),
+unreadable notes being silently dropped from the index (CLI-6) and two
+files with one id collapsing into one flip-flopping row (CORE-9).
 """
 
 from __future__ import annotations
@@ -244,3 +245,73 @@ def test_web_reindex_returns_skipped_paths(tmp_path: Path) -> None:
 
     assert body["deleted"] == 0
     assert body["skipped"] == [str(broken_path)]
+
+
+# ------------------------------------------------------------------
+# CORE-9 — two files with the same frontmatter id (Finder "Duplicate")
+# must become two notes, not one index row that flips between files.
+# ------------------------------------------------------------------
+
+
+def _note_text(note_id: str, title: str, body: str) -> str:
+    return (
+        f"---\nid: {note_id}\ntitle: {title}\n# keep this comment\n"
+        f"updated_at: '2021-01-01T00:00:00Z'\n---\n{body}\n"
+    )
+
+
+def test_reindex_gives_a_duplicated_note_file_its_own_id(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    original = v.notes_dir / f"{nid}.md"
+    copy = v.notes_dir / f"{nid} copy.md"
+    original.write_text(_note_text(nid, "Original", "original body"), encoding="utf-8")
+    copy_text = _note_text(nid, "Copy", "copy body")
+    copy.write_text(copy_text, encoding="utf-8")
+
+    result = _reindex(v)
+
+    copy_id = Note.from_file(copy).id
+    assert copy_id != nid
+    assert Note.from_file(original).id == nid
+    assert _indexed_ids(v) == {nid, copy_id}
+    assert result.reassigned == [(copy, nid, copy_id)]
+    # Only the id line changed, and the old bytes were backed up.
+    assert copy.read_text(encoding="utf-8") == copy_text.replace(nid, copy_id)
+    assert [p.read_text(encoding="utf-8") for p in _note_backups(v, copy_id)] == [copy_text]
+
+    again = _reindex(v)
+    assert (again.changed, again.deleted, again.reassigned) == (0, 0, [])
+
+
+def test_reindex_keeps_the_id_on_the_file_already_indexed(tmp_path: Path) -> None:
+    v = _mk_vault(tmp_path)
+    nid = new_id()
+    indexed = v.notes_dir / "zz-original.md"
+    indexed.write_text(_note_text(nid, "Original", "original body"), encoding="utf-8")
+    _reindex(v)
+    # Sorts first and is not named after the id, but is the newcomer.
+    newcomer = v.notes_dir / "aa-duplicate.md"
+    newcomer.write_text(_note_text(nid, "Duplicate", "dup body"), encoding="utf-8")
+
+    _reindex(v)
+
+    assert Note.from_file(indexed).id == nid
+    assert Note.from_file(newcomer).id != nid
+    assert _indexed_ids(v) == {nid, Note.from_file(newcomer).id}
+
+
+def test_cli_reindex_reports_reassigned_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v = _mk_vault(tmp_path)
+    _cfg(v)
+    monkeypatch.setenv("KNOWLET_VAULT", str(v.root))
+    nid = new_id()
+    (v.notes_dir / f"{nid}.md").write_text(_note_text(nid, "A", "a"), encoding="utf-8")
+    (v.notes_dir / f"{nid} copy.md").write_text(_note_text(nid, "B", "b"), encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["reindex"])
+
+    assert result.exit_code == 0, result.output
+    assert f"duplicated note {nid}" in result.output

@@ -12,7 +12,13 @@ from pathlib import Path
 from knowlet.config import VAULT_MARKER_DIR
 from knowlet.core.audit_log import AuditEvent, AuditEventStore
 from knowlet.core.backups import BackupStore
-from knowlet.core.note import Note, frontmatter_with_assigned_id, now_iso
+from knowlet.core.note import (
+    Note,
+    frontmatter_with_assigned_id,
+    frontmatter_with_replaced_id,
+    new_id,
+    now_iso,
+)
 from knowlet.core.vault_identity import ensure_vault_id
 
 NOTES_DIR = "notes"
@@ -486,6 +492,33 @@ class Vault:
             },
         )
         return target
+
+    def reassign_note_id(self, path: Path) -> Note:
+        """Give the note at ``path`` a fresh id, persisted to disk after
+        backing up the old bytes. Used when two files claim the same id
+        (a Finder "Duplicate" copies the frontmatter). Only the ``id:``
+        line changes when it can be located; otherwise the frontmatter
+        is rewritten. Raises ValueError for a note whose frontmatter
+        can't be read (there is nowhere to store the new id)."""
+        note = Note.from_file(path)
+        if note.frontmatter_status != "valid":
+            raise ValueError(f"note has no readable frontmatter to store an id in: {path}")
+        old_id = note.id
+        note.id = new_id()
+        with path.open(encoding="utf-8", newline="") as f:
+            patched = frontmatter_with_replaced_id(f.read(), note.id)
+        if patched is None:
+            self.write_note(note, touch=False)
+        else:
+            self._backup_before_overwrite(note.id, path)
+            atomic_write_text(path, patched)
+        self._emit(
+            "note.updated",
+            note.id,
+            {"title": note.title, "reassigned_from": old_id},
+            actor="system",
+        )
+        return Note.from_file(path)
 
     def _backup_before_overwrite(self, note_id: str, target: Path) -> None:
         """Copy ``target``'s current bytes into the backup store. Per

@@ -153,6 +153,12 @@ def _handle_slash(text: str, runtime: Any) -> tuple[bool, bool]:
             f"[dim]reindex: {reindexed.changed} updated, {reindexed.deleted} removed, "
             f"{reindexed.unchanged} unchanged[/dim]"
         )
+        for path, old_id, new_id in reindexed.reassigned:
+            console.print(
+                f"[yellow]{escape(str(path))} duplicated note {old_id}; "
+                f"gave it its own id {new_id}[/yellow]",
+                soft_wrap=True,
+            )
         for path, reason in reindexed.skipped:
             err_console.print(
                 f"[red]could not read {escape(str(path))}: {escape(reason)}[/red]", soft_wrap=True

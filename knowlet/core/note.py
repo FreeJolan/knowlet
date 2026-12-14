@@ -571,20 +571,55 @@ def frontmatter_with_assigned_id(raw_text: str, note: Note) -> str | None:
                 return None
         else:
             fields[key] = value
+    lines, open_idx, close_idx = _frontmatter_bounds(text)
+    eol = "\r" if lines[open_idx].endswith("\r") else ""
+    added = [line + eol for line in _yaml_lines(fields)]
+    patched = "\n".join(lines[:close_idx] + added + lines[close_idx:])
+    return patched if _splice_is_exact(patched, meta, fields, body) else None
+
+
+_TOP_LEVEL_ID_LINE = re.compile(r"^id\s*:")
+
+
+def frontmatter_with_replaced_id(raw_text: str, note_id: str) -> str | None:
+    """``raw_text`` with its top-level ``id:`` line replaced by
+    ``note_id``; every other line stays as written. Returns None when
+    that line can't be found unambiguously or the result doesn't parse
+    back as expected; callers then rewrite the whole frontmatter."""
+    text = raw_text.removeprefix(_BOM)
+    status, meta, body, _ = _classify_frontmatter(text)
+    if status != "valid" or "id" not in meta:
+        return None
+    lines, open_idx, close_idx = _frontmatter_bounds(text)
+    hits = [i for i in range(open_idx + 1, close_idx) if _TOP_LEVEL_ID_LINE.match(lines[i])]
+    if len(hits) != 1:
+        return None
+    eol = "\r" if lines[hits[0]].endswith("\r") else ""
+    lines[hits[0]] = _yaml_lines({"id": note_id})[0] + eol
+    patched = "\n".join(lines)
+    return patched if _splice_is_exact(patched, meta, {"id": note_id}, body) else None
+
+
+def _frontmatter_bounds(text: str) -> tuple[list[str], int, int]:
+    """Lines of ``text`` (already classified "valid") and the indexes of
+    its opening and closing ``---``."""
     lines = text.split("\n")
     open_idx = next(i for i, line in enumerate(lines) if line.strip())
     close_idx = next(j for j in range(open_idx + 1, len(lines)) if lines[j].strip() == "---")
-    eol = "\r" if lines[open_idx].endswith("\r") else ""
+    return lines, open_idx, close_idx
+
+
+def _yaml_lines(fields: dict[str, str]) -> list[str]:
     dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, default_flow_style=False)
-    added = [line + eol for line in dumped.splitlines()]
-    patched = "\n".join(lines[:close_idx] + added + lines[close_idx:])
-    # Trust the splice only if it parses to exactly the old mapping plus
-    # the new keys (a trailing block scalar or a flow-style mapping could
-    # otherwise swallow or break the added lines).
-    new_status, new_meta, new_body, _ = _classify_frontmatter(patched)
-    if new_status != "valid" or new_meta != {**meta, **fields} or new_body != body:
-        return None
-    return patched
+    return dumped.splitlines()
+
+
+def _splice_is_exact(patched: str, meta: dict[str, Any], fields: dict[str, str], body: str) -> bool:
+    """Trust a line-level edit only if it parses to exactly the old
+    mapping updated with ``fields`` (a trailing block scalar, a flow-style
+    mapping or a multi-line value could otherwise swallow or break it)."""
+    status, new_meta, new_body, _ = _classify_frontmatter(patched)
+    return status == "valid" and new_meta == {**meta, **fields} and new_body == body
 
 
 def coerce_str_list(raw: Any) -> list[str]:
