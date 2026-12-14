@@ -1,5 +1,7 @@
 """Unit tests for `knowlet/core/url_capture.py` (M7.2)."""
 
+import socket
+
 import httpx
 import pytest
 
@@ -68,6 +70,23 @@ def test_extract_title_returns_empty_when_missing():
 # -------------------------------------------------- fetch_and_extract
 
 
+def _serve(monkeypatch, fake_get) -> None:
+    """Fake the network below httpx: requests go to ``fake_get(self, url)``
+    and every host resolves to a public address (the SSRF guard runs)."""
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        lambda self, request: fake_get(None, str(request.url)),
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))
+        ],
+    )
+
+
 _MIN_HTML = (
     """<html><head><title>The Test Page</title></head>
 <body><article><p>"""
@@ -83,7 +102,7 @@ def test_fetch_and_extract_happy_path(monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(200, text=_MIN_HTML, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve(monkeypatch, fake_get)
     title, content = fetch_and_extract("https://example.com/article")
     assert title == "The Test Page"
     assert "main article body" in content
@@ -93,7 +112,7 @@ def test_fetch_and_extract_404_raises_FetchError(monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(404, text="not found", request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve(monkeypatch, fake_get)
     with pytest.raises(FetchError):
         fetch_and_extract("https://example.com/missing")
 
@@ -102,7 +121,7 @@ def test_fetch_and_extract_network_error_raises_FetchError(monkeypatch):
     def fake_get(self, url, **kwargs):
         raise httpx.ConnectError("dns failure")
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve(monkeypatch, fake_get)
     with pytest.raises(FetchError):
         fetch_and_extract("https://example.com/x")
 
@@ -114,7 +133,7 @@ def test_fetch_and_extract_empty_extraction_raises(monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(200, text=empty_html, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve(monkeypatch, fake_get)
     with pytest.raises(ExtractionError):
         fetch_and_extract("https://example.com/empty")
 
@@ -164,7 +183,7 @@ def test_capture_url_orchestrates_fetch_extract_summarize(monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(200, text=_MIN_HTML, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve(monkeypatch, fake_get)
     llm = _StubLLM(reply="文章主旨摘要")
     cap = capture_url("https://www.example.com/x", llm)
     assert isinstance(cap, UrlCapsule)

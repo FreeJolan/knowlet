@@ -146,6 +146,7 @@ _BLOCKED_NETWORKS = tuple(
     for net in (
         "0.0.0.0/8",
         "10.0.0.0/8",
+        "100.64.0.0/10",  # CGNAT; also Tailscale's tailnet addresses
         "127.0.0.0/8",
         "169.254.0.0/16",
         "172.16.0.0/12",
@@ -154,8 +155,23 @@ _BLOCKED_NETWORKS = tuple(
         "::1/128",
         "fc00::/7",
         "fe80::/10",
+        "fec0::/10",  # deprecated site-local
     )
 )
+
+# Well-known NAT64 prefix (RFC 6052): the last 32 bits are an IPv4 address
+# the NAT64 gateway connects to.
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 destination an IPv6 address stands for (mapped / NAT64 /
+    6to4), so e.g. 64:ff9b::7f00:1 is judged as 127.0.0.1."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64_PREFIX:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip.sixtofour
 
 
 def _is_blocked_ip(raw: str) -> bool:
@@ -163,8 +179,10 @@ def _is_blocked_ip(raw: str) -> bool:
         ip = ipaddress.ip_address(raw.split("%", 1)[0])
     except ValueError:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            ip = embedded
     return ip.is_multicast or any(ip in net for net in _BLOCKED_NETWORKS)
 
 
@@ -196,8 +214,8 @@ def _ensure_public_host(request: httpx.Request) -> None:
 class _CappedStream(httpx.SyncByteStream):
     """Wraps a response body so reading stops at ``max_bytes`` / ``deadline``.
 
-    Counts bytes on the wire: a compressed body can still expand past the
-    cap when decoded (httpx decodes after this layer)."""
+    Counts bytes on the wire; ``fetch_bounded`` caps the decoded body too,
+    since a compressed body can expand far past the cap."""
 
     def __init__(self, inner: httpx.SyncByteStream, *, max_bytes: int, deadline: float):
         self._inner = inner
@@ -259,17 +277,45 @@ def fetch_bounded(
     if block_private:
         request_hooks.append(_ensure_public_host)
     try:
-        with httpx.Client(
-            timeout=timeout,
-            headers=headers,
-            follow_redirects=True,
-            event_hooks={"request": request_hooks, "response": [guard_response]},
-        ) as client:
-            r = client.get(url)
+        with (
+            httpx.Client(
+                timeout=timeout,
+                headers=headers,
+                follow_redirects=True,
+                event_hooks={"request": request_hooks, "response": [guard_response]},
+            ) as client,
+            client.stream("GET", url) as r,
+        ):
             r.raise_for_status()
-            return r
+            # Cap the decoded body: a gzip / brotli bomb is tiny on the wire.
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in r.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ResponseTooLargeError(_too_large_message(max_bytes))
+                chunks.append(chunk)
+            return _decoded_response(r, b"".join(chunks))
     except httpx.HTTPError as exc:
         raise FetchError(f"无法访问 {url}: {exc}") from exc
+
+
+def _decoded_response(streamed: httpx.Response, body: bytes) -> httpx.Response:
+    """A fully-read copy of ``streamed`` holding the already-decoded ``body``
+    (so Content-Encoding / Content-Length no longer apply)."""
+    headers = [
+        (key, value)
+        for key, value in streamed.headers.multi_items()
+        if key.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+    ]
+    return httpx.Response(
+        streamed.status_code,
+        headers=headers,
+        content=body,
+        request=streamed.request,
+        history=streamed.history,
+        extensions=streamed.extensions,
+    )
 
 
 def _is_readable_content_type(content_type: str) -> bool:

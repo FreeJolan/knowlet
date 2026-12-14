@@ -992,6 +992,27 @@ def test_chat_turn_drops_capsule_for_deleted_note(tmp_path: Path):
 # ------------------------------------------------------------- M7.2 url capture
 
 
+def _serve_url_capture(monkeypatch, fake_get) -> None:
+    """Fake the network below httpx: requests go to ``fake_get(self, url)``
+    and every host resolves to a public address (the SSRF guard runs)."""
+    import socket
+
+    import httpx
+
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        lambda self, request: fake_get(None, str(request.url)),
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))
+        ],
+    )
+
+
 def test_url_capture_endpoint_happy_path(tmp_path: Path, monkeypatch):
     """M7.2: POST /api/url/capture fetches via httpx (mocked) + summarizes
     via the runtime LLM stub, returns {url, title, hostname, summary}."""
@@ -1008,7 +1029,7 @@ def test_url_capture_endpoint_happy_path(tmp_path: Path, monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(200, text=html, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve_url_capture(monkeypatch, fake_get)
 
     class FixedLLM:
         def chat(self, messages, tools=None, max_tokens=None, temperature=None):
@@ -1042,7 +1063,7 @@ def test_url_capture_502_when_fetch_fails(tmp_path: Path, monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(404, text="not found", request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve_url_capture(monkeypatch, fake_get)
 
     client, _, _ = _client_with_stub(tmp_path, StubLLM([]))
     r = client.post("/api/url/capture", json={"url": "https://example.com/missing"})
@@ -1058,7 +1079,7 @@ def test_url_capture_422_when_extraction_empty(tmp_path: Path, monkeypatch):
     def fake_get(self, url, **kwargs):
         return httpx.Response(200, text=empty, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    _serve_url_capture(monkeypatch, fake_get)
 
     client, _, _ = _client_with_stub(tmp_path, StubLLM([]))
     r = client.post("/api/url/capture", json={"url": "https://example.com/empty"})
