@@ -7,6 +7,7 @@
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
  *            `_templates`
  *   - FE1-8  adding the first tag / alias keeps the input open
+ *   - FE1-9  `/` template insert fills {{date}} with the local date
  */
 
 import {
@@ -403,6 +404,30 @@ try {
     );
     await treeRow("tplNested").waitFor({ state: "visible", timeout: 3000 });
     await page.locator('[data-testid="activity-bar-notes"]').click();
+  });
+
+  // ---------------- FE1-9 ----------------
+  await runTest("FE1-9 `/` template insert fills {{date}} with the local date", async () => {
+    // 23:30 UTC on Dec 14 is already Dec 15 in UTC+8.
+    const { ctx, p, errors } = await extraPage({ timezoneId: "Asia/Shanghai" });
+    try {
+      // install(), not setFixedTime(): CodeMirror's completion accept
+      // waits for time to pass after the popup opens.
+      await p.clock.install({ time: new Date("2026-12-14T23:30:00Z") });
+      await p.goto(baseURL, { waitUntil: "networkidle" });
+      await openNote("date-target", p);
+      await slashInsert("datetpl", p);
+      const text = await waitForEditor(
+        (t) => /date=\d{4}-\d{2}-\d{2}/.test(t),
+        4000,
+        "the template insert",
+        p,
+      );
+      assert(text.includes("date=2026-12-15"), `local date inserted — got ${JSON.stringify(text)}`);
+      assert(errors.length === 0, `console clean — ${JSON.stringify(errors)}`);
+    } finally {
+      await ctx.close();
+    }
   });
 
   await runTest("console is clean", async () => {

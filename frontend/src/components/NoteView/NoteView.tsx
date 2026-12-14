@@ -75,6 +75,7 @@ import {
 import { noteTitleClashesIn } from "@/lib/findCollision";
 import { registerNoteTitleWriter } from "@/lib/noteWrites";
 import { normalizeNoteTitle } from "@/lib/noteTitle";
+import { localDate } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
 
 import { AliasChipStrip } from "./AliasChipStrip";
@@ -1096,7 +1097,8 @@ export function NoteView({
   const substituteForSlash = useMemo(
     () => (body: string) => {
       const title = note.data?.title ?? "";
-      const today = new Date().toISOString().slice(0, 10);
+      // Local date, like the backend's `date.today()`.
+      const today = localDate();
       // Match the backend's regex shape so behaviour is consistent.
       return body.replace(
         /\{\{\s*([a-zA-Z_][\w-]*)\s*\}\}/g,
