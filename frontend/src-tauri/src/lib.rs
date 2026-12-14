@@ -28,7 +28,9 @@ const MENU_NEW_VAULT: &str = "new-vault";
 const MENU_OPEN_VAULT: &str = "open-vault";
 const MENU_OPEN_RECENT_VAULT: &str = "open-recent-vault";
 const MENU_OPEN_RECENT_VAULT_EMPTY: &str = "open-recent-vault-empty";
-const MENU_OPEN_RECENT_VAULT_PREFIX: &str = "open-recent-vault-";
+/// Followed by the vault's absolute path, so a click opens exactly the entry
+/// it was built for even if the recent list changed since.
+const MENU_OPEN_RECENT_VAULT_PREFIX: &str = "open-recent-vault:";
 const MENU_OPEN_DIGEST: &str = "open-digest";
 const MENU_PULL_DIGEST: &str = "pull-digest";
 const MENU_DIGEST_STATUS: &str = "digest-status";
@@ -384,11 +386,11 @@ pub fn run() {
                     "Knowlet could not open that vault",
                     open_vault_from_menu,
                 );
-            } else if let Some(index) = parse_open_recent_vault_menu_id(event.id().as_ref()) {
+            } else if let Some(vault) = parse_open_recent_vault_menu_id(event.id().as_ref()) {
                 spawn_menu_task(
                     app,
                     "Knowlet could not open that recent vault",
-                    move |app| open_recent_vault_from_menu(app, index),
+                    move |app| open_recent_vault_from_menu(app, &vault),
                 );
             } else if event.id() == MENU_OPEN_DIGEST {
                 emit_to_main_window(app, EVENT_OPEN_DIGEST);
@@ -723,10 +725,14 @@ fn build_recent_vault_menu<R: tauri::Runtime>(
         return Ok(recent_menu);
     }
 
-    for (index, vault) in vaults.iter().enumerate() {
+    for vault in vaults {
+        // recent-vaults.json only ever holds UTF-8 paths.
+        let Some(id) = open_recent_vault_menu_id(vault) else {
+            continue;
+        };
         let item = MenuItem::with_id(
             handle,
-            open_recent_vault_menu_id(index),
+            id,
             recent_vault_menu_label(vault),
             true,
             None::<&str>,
@@ -867,13 +873,9 @@ fn open_vault_from_menu(app: &tauri::AppHandle) -> Result<(), String> {
     switch_to_vault(app, vault).map(|_| ())
 }
 
-fn open_recent_vault_from_menu(app: &tauri::AppHandle, index: usize) -> Result<(), String> {
-    let recent_vaults_path = recent_vaults_path(app)?;
-    let vaults = load_valid_recent_vaults(&recent_vaults_path);
-    let vault = vaults
-        .get(index)
-        .ok_or_else(|| "recent vault is no longer available".to_string())?
-        .clone();
+fn open_recent_vault_from_menu(app: &tauri::AppHandle, vault: &Path) -> Result<(), String> {
+    let vault = validate_vault_dir(vault)
+        .map_err(|err| format!("recent vault is no longer available: {err}"))?;
     switch_to_vault(app, vault).map(|_| ())
 }
 
@@ -1161,12 +1163,16 @@ fn emit_vault_switch_end(app: &tauri::AppHandle) {
     let _ = app.emit_to(WINDOW_MAIN, EVENT_VAULT_SWITCH_END, ());
 }
 
-fn open_recent_vault_menu_id(index: usize) -> String {
-    format!("{MENU_OPEN_RECENT_VAULT_PREFIX}{index}")
+fn open_recent_vault_menu_id(vault: &Path) -> Option<String> {
+    Some(format!(
+        "{MENU_OPEN_RECENT_VAULT_PREFIX}{}",
+        vault.to_str()?
+    ))
 }
 
-fn parse_open_recent_vault_menu_id(id: &str) -> Option<usize> {
-    id.strip_prefix(MENU_OPEN_RECENT_VAULT_PREFIX)?.parse().ok()
+fn parse_open_recent_vault_menu_id(id: &str) -> Option<PathBuf> {
+    let vault = Path::new(id.strip_prefix(MENU_OPEN_RECENT_VAULT_PREFIX)?);
+    vault.is_absolute().then(|| vault.to_path_buf())
 }
 
 fn recent_vault_menu_label(path: &std::path::Path) -> String {
@@ -1383,13 +1389,22 @@ mod tests {
     }
 
     #[test]
-    fn open_recent_vault_menu_id_round_trips_index() {
+    fn open_recent_vault_menu_item_opens_the_vault_it_shows() {
+        // The click must not be resolved against a reloaded list: an entry
+        // that reappears or disappears meanwhile would shift every index.
+        let vault = std::path::Path::new("/Volumes/SSD/Research Notes-2");
+        let id = super::open_recent_vault_menu_id(vault).unwrap();
+
         assert_eq!(
-            super::parse_open_recent_vault_menu_id("open-recent-vault-3"),
-            Some(3)
+            super::parse_open_recent_vault_menu_id(&id),
+            Some(vault.to_path_buf())
         );
         assert_eq!(
-            super::parse_open_recent_vault_menu_id("open-recent-vault-not-a-number"),
+            super::parse_open_recent_vault_menu_id(super::MENU_OPEN_RECENT_VAULT_EMPTY),
+            None
+        );
+        assert_eq!(
+            super::parse_open_recent_vault_menu_id(super::MENU_OPEN_RECENT_VAULT),
             None
         );
         assert_eq!(super::parse_open_recent_vault_menu_id("open-vault"), None);
