@@ -2,6 +2,8 @@
  * Regression suite for the 2026-12 editor-core audit batch.
  *
  * Covers:
+ *   - FE1-5  inline-edit inputs ignore the IME Enter that arrives with
+ *            keyCode 229 but isComposing=false (WKWebView)
  *   - FE1-6  a top-level drop in the Templates tab keeps the item inside
  *            `_templates`
  */
@@ -299,6 +301,40 @@ async function extraPage(contextOptions, initScript) {
 try {
   await page.goto(baseURL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
+
+  // ---------------- FE1-5 ----------------
+  await runTest("FE1-5 an IME Enter with keyCode 229 does not commit a title edit", async () => {
+    await openNote("ime-title");
+    const id = await noteIdByTitle("ime-title");
+    await page.locator('[data-testid="note-title"]').click();
+    const input = page.locator('[data-testid="title-edit-input"]');
+    await input.waitFor({ state: "visible", timeout: 3000 });
+    await input.evaluate((el) => {
+      el.value = "half-typed";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      // WKWebView: the Enter that ends a composition can arrive with
+      // isComposing=false but keyCode 229.
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 229,
+          which: 229,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await sleep(500);
+    assert(
+      (await input.count()) === 1,
+      "title input still open after the IME Enter",
+    );
+    const note = await serverNote(id);
+    assert(note.title === "ime-title", `title not committed — got ${JSON.stringify(note.title)}`);
+    await page.keyboard.press("Escape");
+    await input.waitFor({ state: "detached", timeout: 2000 });
+  });
 
   // ---------------- FE1-6 ----------------
   await runTest("FE1-6 a top-level drop in the Templates tab stays inside _templates", async () => {
