@@ -674,6 +674,7 @@ export function FileTree({
   // reset every render. Without this, every click rebuilds the array and
   // arborist re-applies `openByDefault`, undoing the toggle. Must be called
   // before any conditional return so the hook order is stable across renders.
+  const untitledLabel = t("tree.untitled");
   const data = useMemo(() => {
     if (!tree.data) return [];
     // Phase 2 D Slice 2c.2 — when pinned to a sub-folder root
@@ -691,7 +692,7 @@ export function FileTree({
       }
       rootFolder = cursor ?? null;
     }
-    const base = rootFolder ? toArborist(rootFolder) : [];
+    const base = rootFolder ? toArborist(rootFolder, untitledLabel) : [];
     if (!pendingCreate) return base;
     // injectPending walks `base` by folder NAME starting from depth 0.
     // When the visible tree is pinned (rootFolderPath set), the
@@ -712,7 +713,7 @@ export function FileTree({
       name: pendingCreate.name,
       submitting: pendingCreate.submitting,
     });
-  }, [tree.data, pendingCreate, rootFolderPath]);
+  }, [tree.data, pendingCreate, rootFolderPath, untitledLabel]);
 
   // Phase 2 D Slice 2b — auto-expand path on ghost-folder change is
   // temporarily disabled while we investigate a React #185 cascade

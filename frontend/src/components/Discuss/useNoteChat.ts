@@ -9,6 +9,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import i18n from "@/i18n";
+
 import { CHAT_PERSIST_THROTTLE_MS, writeChatMessages } from "./chatPersistence";
 import { summarizeToolPayload } from "./ToolTrace";
 
@@ -434,7 +436,7 @@ export function useNoteChat(noteId: string | null) {
           // body was not JSON
         }
         updateSession(id, (s) => {
-          s.error = detail || "request failed";
+          s.error = detail || i18n.t("discuss.requestFailed");
           s.status = "error";
           s.abort = null;
           s.messages = dropEmptyAssistant(s.messages);
@@ -478,7 +480,9 @@ export function useNoteChat(noteId: string | null) {
               if (appliedResult) s.applied = appliedResult;
             });
           } else if (ev.type === "error") {
-            streamError = formatErrorDetail(ev.message || "stream error");
+            streamError = formatErrorDetail(
+              ev.message || i18n.t("discuss.streamError"),
+            );
           }
         }
       }
@@ -501,7 +505,7 @@ export function useNoteChat(noteId: string | null) {
         return;
       }
       updateSession(id, (s) => {
-        s.error = (e as Error).message || "network error";
+        s.error = (e as Error).message || i18n.t("discuss.networkError");
         s.status = "error";
         s.abort = null;
         s.messages = dropEmptyAssistant(s.messages);

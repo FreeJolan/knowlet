@@ -10,7 +10,13 @@
     "daily": "今日笔记",
     "newDocument": "新建文档",
     "quickActions": "快捷操作",
-    "digest": "Digest"
+    "digest": "Digest",
+    "externalLinkInvalid": "只能打开有效的 http:// 或 https:// 链接。",
+    "externalLinkOpenFailed": "无法在浏览器中打开这个链接，请重试。",
+    "reflectToday": "今日反思",
+    "reflectTodayHint": "今日反思（今日笔记 + 对谈）",
+    "discuss": "对谈",
+    "discussHint": "对谈这篇笔记"
   },
   "search": {
     "placeholder": "搜索所有笔记…",
@@ -95,7 +101,7 @@
       "downloading": "正在下载更新…",
       "installing": "正在安装更新…",
       "restarting": "正在重启 Knowlet…",
-      "error": "更新检查失败"
+      "error": "更新失败"
     },
     "versionLine": "当前 {{current}} → 可用 {{next}}",
     "checkedAt": "上次检查：{{time}}",
@@ -110,6 +116,96 @@
     "openInstall": "安装更新",
     "headerCheck": "检查应用更新",
     "headerAvailable": "发现可安装的 Knowlet 更新"
+  },
+  "desktopLauncher": {
+    "title": "选择笔记库",
+    "subtitle": "打开已有的笔记库，或者新建一个文件夹作为笔记库。",
+    "cancel": "取消",
+    "desktopOnly": {
+      "create": "新建笔记库需要在 Knowlet 桌面版中进行。",
+      "open": "打开笔记库需要在 Knowlet 桌面版中进行。",
+      "restore": "从 Drive 恢复需要在 Knowlet 桌面版中进行。",
+      "delete": "移除笔记库需要在 Knowlet 桌面版中进行。"
+    },
+    "recent": {
+      "title": "最近打开",
+      "refresh": "刷新最近打开的笔记库",
+      "empty": "还没有最近打开的笔记库。",
+      "opening": "正在打开…",
+      "remove": "从列表中移除这个笔记库",
+      "removeLabel": "移除“{{name}}”"
+    },
+    "create": {
+      "title": "新建笔记库",
+      "defaultName": "我的 Knowlet",
+      "name": "名称",
+      "namePlaceholder": "研究笔记",
+      "location": "位置",
+      "locationPlaceholder": "/Users/you/Documents",
+      "choose": "选择",
+      "useSuggested": "改用“{{name}}”",
+      "submit": "新建笔记库",
+      "useEmptyFolder": "使用这个空文件夹",
+      "creating": "正在新建…",
+      "ready": "名称和位置已就绪。"
+    },
+    "preview": {
+      "ready": "将在 {{target}} 新建笔记库文件夹",
+      "existing_empty": "文件夹 {{target}} 已存在且为空，Knowlet 可以把它初始化为笔记库。",
+      "existing_non_empty": "文件夹 {{target}} 已存在且包含文件。请换个名称，或者以后再导入它。",
+      "existing_vault": "文件夹 {{target}} 已经是 Knowlet 笔记库，请直接打开它。"
+    },
+    "open": {
+      "title": "打开已有笔记库",
+      "hint": "选择一个已包含 Knowlet `.knowlet` 目录的文件夹。",
+      "choose": "选择文件夹",
+      "opening": "正在打开…"
+    },
+    "drive": {
+      "title": "从 Drive 恢复",
+      "hint": "连接同一个 Google Drive 账号，就能找到其他设备已同步的笔记库。",
+      "connect": "连接 Drive",
+      "connecting": "正在连接…",
+      "connectedAs": "已连接：{{email}}",
+      "refresh": "刷新云端笔记库",
+      "loading": "正在查找云端笔记库…",
+      "empty": "这个 Drive 账号下没有找到云端笔记库。",
+      "syncedItems_other": "已同步 {{count}} 项",
+      "legacy": "来自旧版同步文件。",
+      "restore": "恢复",
+      "restoreLabel": "恢复“{{name}}”"
+    },
+    "delete": {
+      "title": "移除笔记库",
+      "body": "默认只会让 Knowlet 在这台设备上忘记这个笔记库，本地文件夹保持原样。",
+      "alsoTrash": "同时把本地文件夹移到废纸篓",
+      "alsoTrashHint": "云端同步数据会保留，只影响这台 Mac 上的文件。",
+      "confirm": "从列表中移除",
+      "confirmTrash": "移到废纸篓",
+      "removing": "正在移除…"
+    },
+    "restore": {
+      "title": "恢复“{{name}}”",
+      "body": "Knowlet 会先把这个本地文件夹绑定到所选的云端笔记库，再拉取它在 Drive 上的数据。",
+      "folderName": "本地文件夹名称",
+      "location": "位置",
+      "chooseLocation": "选择位置",
+      "submit": "恢复并打开",
+      "restoring": "正在恢复…"
+    },
+    "switching": {
+      "selected": "正在打开所选笔记库",
+      "restoring": "正在恢复“{{name}}”",
+      "hint": "正在启动本地后端并检查笔记库，完成后就会切换。"
+    },
+    "update": {
+      "available": "更新到 {{version}}"
+    }
+  },
+  "vaultSwitch": {
+    "opening": "正在打开“{{name}}”",
+    "openingUnnamed": "正在打开笔记库",
+    "hint": "正在保存你的修改，然后启动这个笔记库的本地后端。"
   },
   "drafts": {
     "title": "草稿 / Drafts",
@@ -368,7 +464,8 @@
     "creating": "创建中…",
     "saving": "保存中…",
     "running": "运行中…",
-    "inheritedKind": "创建类型"
+    "inheritedKind": "创建类型",
+    "titleTemplatePlaceholder": "周报 {{week}}"
   },
   "newDoc": {
     "title": "新建文档",
@@ -882,5 +979,79 @@
     "pushToMerged": "推到合并结果",
     "pushMineLabel": "→",
     "pushTheirsLabel": "←"
+  },
+  "discuss": {
+    "title": "对谈",
+    "reset": "重置对话",
+    "resetHint": "重置当前笔记的对话",
+    "close": "关闭对谈",
+    "emptyHint": "就这篇笔记问点什么——它已经读过你写的内容。",
+    "suggestionCheck": "看看笔记是否有错漏",
+    "suggestionPropose": "提出一版更清晰的改写",
+    "suggestionCheckPrompt": "帮我看看这篇笔记是否有不对的地方、关键遗漏或站不住的推理。请先指出问题，不要直接改正文。",
+    "suggestionProposePrompt": "请为这篇笔记生成一个可在 diff 中审阅的最小改写提案：在尽量保留原意的前提下，让结构更清楚、表达更准确，并删掉口语化或含混的表达。不要直接把整篇改写正文贴在聊天里，修改必须等我确认后才能应用。",
+    "error": "对谈出错：{{detail}}",
+    "requestFailed": "请求失败",
+    "streamError": "流式响应出错",
+    "networkError": "网络错误",
+    "resizeComposer": "调整输入框高度",
+    "resizeComposerHint": "拖拽调整输入框高度",
+    "placeholder": "聊聊这篇…（Enter 发送，Shift+Enter 换行）",
+    "openLongForm": "打开长文本输入",
+    "longFormTitle": "长文本",
+    "closeLongForm": "关闭长文本输入",
+    "send": "发送",
+    "stop": "停止",
+    "stopHint": "停止生成",
+    "generating": "正在生成",
+    "proposalReady": "已生成可审阅的修改提案。",
+    "noApplicableChange": "无可应用改动",
+    "editApplied": "已应用当前修改。",
+    "findingNoFix": "这条报告没有可用的修正指令",
+    "proposeFailed": "提议失败：{{detail}}",
+    "genericError": "出错了",
+    "checkReport": {
+      "title": "检查结果",
+      "noFindings": "没有发现能定位到段落的明确错漏。",
+      "paragraph": "第 {{n}} 段",
+      "paragraphUnknown": "段落 ?",
+      "fix": "修正"
+    },
+    "trace": {
+      "label": "过程",
+      "calling_one": "正在调用 {{count}} 个工具",
+      "calling_other": "正在调用 {{count}} 个工具",
+      "failed_one": "过程有错误 · {{count}} 个工具",
+      "failed_other": "过程有错误 · {{count}} 个工具",
+      "done_one": "已完成 {{count}} 个工具",
+      "done_other": "已完成 {{count}} 个工具",
+      "statusCalling": "调用工具",
+      "statusFailed": "工具失败",
+      "statusDone": "工具完成",
+      "noChange": "没有可应用改动",
+      "proposalReady": "已生成可审阅的修改提案",
+      "editApplied": "已应用当前修改",
+      "applyRejected": "无法应用当前修改",
+      "draftNoChange": "没有可应用到草稿的改动",
+      "draftDiffReady": "已生成可审阅的草稿 diff",
+      "draftDiffAccepted": "已接受草稿 diff",
+      "draftDiffRejected": "已撤回草稿 diff",
+      "draftCommitted": "已落库为正式笔记",
+      "findings_one": "{{count}} 个发现 · {{summary}}",
+      "findings_other": "{{count}} 个发现 · {{summary}}",
+      "results_one": "{{count}} 个结果",
+      "results_other": "{{count}} 个结果"
+    },
+    "diff": {
+      "heading": "AI 建议的改动 · 双栏审阅，确认后应用",
+      "reject": "放弃",
+      "apply": "应用",
+      "applying": "应用中…",
+      "original": "当前正文",
+      "proposal": "AI 提案",
+      "revertBlock": "用左侧原文还原右侧这一块",
+      "applyStale": "笔记在生成提案后已被修改，未应用。请拒绝后重新生成提案。",
+      "applyFailed": "应用失败，笔记未改动：{{detail}}"
+    }
   }
 }

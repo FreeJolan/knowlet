@@ -12,10 +12,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import type { TFunction } from "i18next";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useTranslation } from "react-i18next";
 
+import {
+  DesktopUpdateDialog,
+  useDesktopUpdater,
+  type DesktopUpdater,
+} from "@/components/DesktopUpdate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { applyLanguage, systemLanguage } from "@/i18n";
 
 type RecentVaultSummary = {
   name: string;
@@ -70,9 +78,41 @@ export function isDesktopVaultLauncherPage(): boolean {
   return new URLSearchParams(window.location.search).has("desktop-launcher");
 }
 
+/**
+ * The launcher has no backend to report the vault's language (the main
+ * window asks /api/health). It shows the system language at once, then the
+ * language of the vault the app would reopen, when the shell knows it.
+ */
+export async function syncDesktopLauncherLanguage(): Promise<void> {
+  await applyLanguage(systemLanguage());
+  if (!isTauri()) return;
+  try {
+    await applyLanguage(await invoke<string | null>("desktop_ui_language"));
+  } catch {
+    // Unknown: keep the system language.
+  }
+}
+
+/** Rust words its preview in English; known statuses are worded here. An
+ *  `invalid` preview carries Rust's validation error, which is shown as is. */
+function previewMessage(preview: NewVaultPreview, t: TFunction): string {
+  if (preview.status === "invalid") return preview.message;
+  return t(`desktopLauncher.preview.${preview.status}`, {
+    target: preview.target,
+    defaultValue: preview.message,
+  });
+}
+
 export function DesktopVaultLauncher(): React.ReactNode {
+  const { t } = useTranslation();
+  const updater = useDesktopUpdater();
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const updateControlRef = useRef<HTMLButtonElement>(null);
   const [recent, setRecent] = useState<RecentVaultSummary[]>([]);
-  const [name, setName] = useState("My Knowlet");
+  // Until edited, the name follows the UI language, which can settle after
+  // the first render.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const name = nameDraft ?? t("desktopLauncher.create.defaultName");
   const [parent, setParent] = useState("");
   const [preview, setPreview] = useState<NewVaultPreview | null>(null);
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -91,19 +131,33 @@ export function DesktopVaultLauncher(): React.ReactNode {
   const canAskPreview = parent.trim().length > 0 && name.trim().length > 0;
   const canAskRestorePreview = restoreParent.trim().length > 0 && restoreName.trim().length > 0;
   const switchingOverlayTitle = useMemo(() => {
-    if (busy === "create") return `Opening ${name.trim() || "New Vault"}`;
-    if (busy === "open") return "Opening selected Vault";
-    if (busy === "restore") return `Restoring ${restoreTarget?.name ?? restoreName}`;
+    const opening = (vaultName: string | undefined) =>
+      vaultName
+        ? t("vaultSwitch.opening", { name: vaultName })
+        : t("vaultSwitch.openingUnnamed");
+    if (busy === "create") return opening(name.trim());
+    if (busy === "open") return t("desktopLauncher.switching.selected");
+    if (busy === "restore") {
+      return t("desktopLauncher.switching.restoring", {
+        name: restoreTarget?.name ?? restoreName,
+      });
+    }
     if (busy?.startsWith("recent:")) {
       const path = busy.slice("recent:".length);
-      return `Opening ${recent.find((vault) => vault.path === path)?.name ?? "Vault"}`;
+      return opening(recent.find((vault) => vault.path === path)?.name);
     }
     return null;
-  }, [busy, name, recent, restoreName, restoreTarget]);
-  const createLabel = useMemo(() => {
-    if (preview?.status === "existing_empty") return "Use Empty Folder";
-    return "Create Vault";
-  }, [preview]);
+  }, [busy, name, recent, restoreName, restoreTarget, t]);
+  const createLabel =
+    preview?.status === "existing_empty"
+      ? t("desktopLauncher.create.useEmptyFolder")
+      : t("desktopLauncher.create.submit");
+
+  function openUpdateDialog() {
+    setUpdateDialogOpen(true);
+    // The quiet control reads "Check for updates", so it checks.
+    if (!updater.hasUpdate && !updater.isBusy) void updater.checkForUpdate();
+  }
 
   const refreshRecent = useCallback(async () => {
     setError("");
@@ -208,7 +262,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
   async function chooseParent() {
     setError("");
     if (!tauriAvailable) {
-      setError("Vault creation is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.create"));
       return;
     }
     try {
@@ -223,7 +277,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy("open");
     setError("");
     if (!tauriAvailable) {
-      setError("Vault opening is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.open"));
       setBusy(null);
       return;
     }
@@ -240,7 +294,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy(`recent:${path}`);
     setError("");
     if (!tauriAvailable) {
-      setError("Vault opening is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.open"));
       setBusy(null);
       return;
     }
@@ -261,7 +315,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy("create");
     setError("");
     if (!tauriAvailable) {
-      setError("Vault creation is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.create"));
       setBusy(null);
       return;
     }
@@ -282,7 +336,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy("drive-connect");
     setError("");
     if (!tauriAvailable) {
-      setError("Drive restore is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.restore"));
       setBusy(null);
       return;
     }
@@ -309,7 +363,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
   async function chooseRestoreParent() {
     setError("");
     if (!tauriAvailable) {
-      setError("Drive restore is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.restore"));
       return;
     }
     try {
@@ -325,7 +379,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy("restore");
     setError("");
     if (!tauriAvailable) {
-      setError("Drive restore is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.restore"));
       setBusy(null);
       return;
     }
@@ -356,7 +410,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
     setBusy(`delete:${path}`);
     setError("");
     if (!tauriAvailable) {
-      setError("Vault deletion is available in the Knowlet desktop app.");
+      setError(t("desktopLauncher.desktopOnly.delete"));
       setBusy(null);
       return;
     }
@@ -382,16 +436,27 @@ export function DesktopVaultLauncher(): React.ReactNode {
     <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <div className="mx-auto grid min-h-screen w-full max-w-6xl grid-cols-[minmax(0,0.86fr)_minmax(340px,0.64fr)] gap-8 px-10 py-9">
         <section className="flex min-h-0 flex-col">
-          <div className="mb-7 flex items-center gap-3">
-            <div className="grid size-11 place-items-center rounded-xl border border-[var(--line)] bg-[var(--panel)]">
-              <HardDrive className="size-5 text-[var(--accent-2)]" />
+          {/* In a narrow window the update control wraps under the title
+              instead of squeezing it. */}
+          <div className="mb-7 flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3">
+              <div className="grid size-11 shrink-0 place-items-center rounded-xl border border-[var(--line)] bg-[var(--panel)]">
+                <HardDrive className="size-5 text-[var(--accent-2)]" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold tracking-normal">
+                  {t("desktopLauncher.title")}
+                </h1>
+                <p className="mt-1 text-sm text-[var(--ink-soft)]">
+                  {t("desktopLauncher.subtitle")}
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-2xl font-semibold tracking-normal">Choose a Vault</h1>
-              <p className="mt-1 text-sm text-[var(--ink-soft)]">
-                Open an existing knowledge base, or create a new folder for one.
-              </p>
-            </div>
+            <LauncherUpdateControl
+              ref={updateControlRef}
+              updater={updater}
+              onOpen={openUpdateDialog}
+            />
           </div>
 
           <div
@@ -399,13 +464,13 @@ export function DesktopVaultLauncher(): React.ReactNode {
             data-testid="desktop-recent-vaults-panel"
           >
             <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
-              <div className="text-sm font-medium">Recent Vaults</div>
+              <div className="text-sm font-medium">{t("desktopLauncher.recent.title")}</div>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
                 onClick={refreshRecent}
-                title="Refresh recent vaults"
+                title={t("desktopLauncher.recent.refresh")}
               >
                 <RefreshCw className="size-4" />
               </Button>
@@ -413,7 +478,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
             <div className="max-h-[440px] overflow-auto p-2">
               {recent.length === 0 ? (
                 <div className="px-3 py-12 text-center text-sm text-[var(--ink-soft)]">
-                  No recent vaults yet.
+                  {t("desktopLauncher.recent.empty")}
                 </div>
               ) : (
                 recent.map((vault) => (
@@ -435,7 +500,9 @@ export function DesktopVaultLauncher(): React.ReactNode {
                         </span>
                       </span>
                       {busy === `recent:${vault.path}` && (
-                        <span className="text-xs text-[var(--ink-soft)]">Opening...</span>
+                        <span className="text-xs text-[var(--ink-soft)]">
+                          {t("desktopLauncher.recent.opening")}
+                        </span>
                       )}
                     </button>
                     <Button
@@ -445,8 +512,8 @@ export function DesktopVaultLauncher(): React.ReactNode {
                       className="opacity-70 transition group-hover:opacity-100"
                       onClick={() => askDeleteVault(vault)}
                       disabled={busy !== null}
-                      title="Remove vault from this list"
-                      aria-label={`Remove ${vault.name}`}
+                      title={t("desktopLauncher.recent.remove")}
+                      aria-label={t("desktopLauncher.recent.removeLabel", { name: vault.name })}
                       data-testid="desktop-delete-vault"
                     >
                       <Trash2 className="size-4" />
@@ -462,32 +529,32 @@ export function DesktopVaultLauncher(): React.ReactNode {
           <div className="rounded-lg border border-[var(--line)] bg-[var(--card-paper)] p-4">
             <div className="mb-4 flex items-center gap-2">
               <Plus className="size-4 text-[var(--accent-2)]" />
-              <h2 className="text-base font-semibold">Create New Vault</h2>
+              <h2 className="text-base font-semibold">{t("desktopLauncher.create.title")}</h2>
             </div>
 
             <label className="mb-3 block">
               <span className="mb-1.5 block text-xs font-medium text-[var(--ink-soft)]">
-                Vault name
+                {t("desktopLauncher.create.name")}
               </span>
               <Input
                 value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="Research Notes"
+                onChange={(event) => setNameDraft(event.target.value)}
+                placeholder={t("desktopLauncher.create.namePlaceholder")}
               />
             </label>
 
             <label className="mb-3 block">
               <span className="mb-1.5 block text-xs font-medium text-[var(--ink-soft)]">
-                Location
+                {t("desktopLauncher.create.location")}
               </span>
               <div className="flex gap-2">
                 <Input
                   value={parent}
                   onChange={(event) => setParent(event.target.value)}
-                  placeholder="/Users/you/Documents"
+                  placeholder={t("desktopLauncher.create.locationPlaceholder")}
                 />
                 <Button type="button" variant="outline" onClick={chooseParent}>
-                  Choose
+                  {t("desktopLauncher.create.choose")}
                 </Button>
               </div>
             </label>
@@ -500,15 +567,16 @@ export function DesktopVaultLauncher(): React.ReactNode {
                     ? "border-[var(--line)] bg-[var(--accent-tint)] text-[var(--ink)]"
                     : "border-[var(--warn)]/40 bg-[var(--panel)] text-[var(--ink)]",
                 ].join(" ")}
+                data-testid="desktop-new-vault-preview"
               >
-                <div>{preview.message}</div>
+                <div>{previewMessage(preview, t)}</div>
                 {preview.suggested_name && (
                   <button
                     type="button"
                     className="mt-2 font-medium text-[var(--accent-2)] underline-offset-4 hover:underline"
-                    onClick={() => setName(preview.suggested_name ?? name)}
+                    onClick={() => setNameDraft(preview.suggested_name ?? name)}
                   >
-                    Use "{preview.suggested_name}" instead
+                    {t("desktopLauncher.create.useSuggested", { name: preview.suggested_name })}
                   </button>
                 )}
               </div>
@@ -520,18 +588,16 @@ export function DesktopVaultLauncher(): React.ReactNode {
               disabled={createDisabled}
               onClick={() => void createVault()}
             >
-              {busy === "create" ? "Creating..." : createLabel}
+              {busy === "create" ? t("desktopLauncher.create.creating") : createLabel}
             </Button>
           </div>
 
           <div className="rounded-lg border border-[var(--line)] bg-[var(--panel)] p-4">
             <div className="mb-3 flex items-center gap-2">
               <FolderOpen className="size-4 text-[var(--accent-2)]" />
-              <h2 className="text-base font-semibold">Open Existing Vault</h2>
+              <h2 className="text-base font-semibold">{t("desktopLauncher.open.title")}</h2>
             </div>
-            <p className="mb-4 text-sm text-[var(--ink-soft)]">
-              Select a folder that already contains a Knowlet `.knowlet` directory.
-            </p>
+            <p className="mb-4 text-sm text-[var(--ink-soft)]">{t("desktopLauncher.open.hint")}</p>
             <Button
               type="button"
               variant="outline"
@@ -539,7 +605,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
               onClick={() => void openExisting()}
               disabled={busy !== null}
             >
-              {busy === "open" ? "Opening..." : "Choose Folder"}
+              {busy === "open" ? t("desktopLauncher.open.opening") : t("desktopLauncher.open.choose")}
             </Button>
           </div>
 
@@ -549,13 +615,12 @@ export function DesktopVaultLauncher(): React.ReactNode {
           >
             <div className="mb-3 flex items-center gap-2">
               <Cloud className="size-4 text-[var(--accent-2)]" />
-              <h2 className="text-base font-semibold">Restore from Drive</h2>
+              <h2 className="text-base font-semibold">{t("desktopLauncher.drive.title")}</h2>
             </div>
             {!driveAccount?.connected ? (
               <>
                 <p className="mb-4 text-sm text-[var(--ink-soft)]">
-                  Connect the same Google Drive account to find Vaults already synced by another
-                  device.
+                  {t("desktopLauncher.drive.hint")}
                 </p>
                 <Button
                   type="button"
@@ -564,20 +629,26 @@ export function DesktopVaultLauncher(): React.ReactNode {
                   onClick={() => void connectDriveAccount()}
                   disabled={busy !== null}
                 >
-                  {busy === "drive-connect" ? "Connecting..." : "Connect Drive"}
+                  {busy === "drive-connect"
+                    ? t("desktopLauncher.drive.connecting")
+                    : t("desktopLauncher.drive.connect")}
                 </Button>
               </>
             ) : (
               <>
                 <div className="mb-3 flex items-center justify-between gap-3 text-xs text-[var(--ink-soft)]">
-                  <span>Connected as {driveAccount.user_email}</span>
+                  <span>
+                    {t("desktopLauncher.drive.connectedAs", {
+                      email: driveAccount.user_email ?? "",
+                    })}
+                  </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-sm"
                     onClick={() => void refreshRemoteVaults()}
                     disabled={busy !== null || remoteLoading}
-                    title="Refresh remote Vaults"
+                    title={t("desktopLauncher.drive.refresh")}
                   >
                     {remoteLoading || busy === "remote-refresh" ? (
                       <Loader2 className="size-4 animate-spin" />
@@ -589,11 +660,11 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 <div className="space-y-2">
                   {remoteLoading && remoteVaults.length === 0 ? (
                     <div className="rounded-md border border-[var(--line)] bg-[var(--card-paper)] px-3 py-4 text-sm text-[var(--ink-soft)]">
-                      Looking for remote Vaults...
+                      {t("desktopLauncher.drive.loading")}
                     </div>
                   ) : remoteVaults.length === 0 ? (
                     <div className="rounded-md border border-[var(--line)] bg-[var(--card-paper)] px-3 py-4 text-sm text-[var(--ink-soft)]">
-                      No remote Vaults found for this Drive account.
+                      {t("desktopLauncher.drive.empty")}
                     </div>
                   ) : (
                     remoteVaults.map((remote) => (
@@ -605,12 +676,14 @@ export function DesktopVaultLauncher(): React.ReactNode {
                           <div className="min-w-0">
                             <div className="truncate text-sm font-medium">{remote.name}</div>
                             <div className="mt-1 text-xs text-[var(--ink-soft)]">
-                              {remote.item_count} synced items
+                              {t("desktopLauncher.drive.syncedItems", {
+                                count: remote.item_count,
+                              })}
                               {remote.updated_at ? ` · ${remote.updated_at}` : ""}
                             </div>
                             {remote.source === "legacy" && (
                               <div className="mt-1 text-xs text-[var(--ink-soft)]">
-                                Found from older sync files.
+                                {t("desktopLauncher.drive.legacy")}
                               </div>
                             )}
                           </div>
@@ -620,10 +693,12 @@ export function DesktopVaultLauncher(): React.ReactNode {
                             size="sm"
                             onClick={() => openRestoreDialog(remote)}
                             disabled={busy !== null}
-                            aria-label={`Restore ${remote.name}`}
+                            aria-label={t("desktopLauncher.drive.restoreLabel", {
+                              name: remote.name,
+                            })}
                           >
                             <Download className="size-3.5" />
-                            Restore
+                            {t("desktopLauncher.drive.restore")}
                           </Button>
                         </div>
                       </div>
@@ -646,7 +721,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
           {preview?.can_create && (
             <div className="mt-auto flex items-center gap-2 text-xs text-[var(--ink-soft)]">
               <CheckCircle2 className="size-3.5 text-[var(--good)]" />
-              <span>Vault name and location are ready.</span>
+              <span>{t("desktopLauncher.create.ready")}</span>
             </div>
           )}
         </aside>
@@ -665,7 +740,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
               <div className="flex items-center gap-2">
                 <AlertTriangle className="size-4 text-[var(--warn)]" />
                 <h2 id="delete-vault-title" className="text-base font-semibold">
-                  Remove Vault
+                  {t("desktopLauncher.delete.title")}
                 </h2>
               </div>
               <Button
@@ -674,16 +749,13 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 size="icon-sm"
                 onClick={() => setDeleteTarget(null)}
                 disabled={busy !== null}
-                aria-label="Cancel"
+                aria-label={t("desktopLauncher.cancel")}
               >
                 <X className="size-4" />
               </Button>
             </div>
 
-            <p className="text-sm text-[var(--ink-soft)]">
-              By default, Knowlet only forgets this vault on this device. Your local folder stays
-              where it is.
-            </p>
+            <p className="text-sm text-[var(--ink-soft)]">{t("desktopLauncher.delete.body")}</p>
             <div className="mt-3 rounded-md border border-[var(--line)] bg-[var(--card-paper)] px-3 py-2">
               <div className="truncate text-sm font-medium">{deleteTarget.name}</div>
               <div className="truncate text-xs text-[var(--ink-soft)]">{deleteTarget.path}</div>
@@ -699,9 +771,9 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 data-testid="desktop-delete-local-files"
               />
               <span>
-                <span className="block font-medium">Also move the local folder to Trash</span>
+                <span className="block font-medium">{t("desktopLauncher.delete.alsoTrash")}</span>
                 <span className="block text-xs text-[var(--ink-soft)]">
-                  Cloud sync data is kept. This only affects files on this Mac.
+                  {t("desktopLauncher.delete.alsoTrashHint")}
                 </span>
               </span>
             </label>
@@ -713,7 +785,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 onClick={() => setDeleteTarget(null)}
                 disabled={busy !== null}
               >
-                Cancel
+                {t("desktopLauncher.cancel")}
               </Button>
               <Button
                 type="button"
@@ -723,10 +795,10 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 data-testid="desktop-delete-vault-confirm"
               >
                 {busy === `delete:${deleteTarget.path}`
-                  ? "Removing..."
+                  ? t("desktopLauncher.delete.removing")
                   : deleteLocalFiles
-                    ? "Move to Trash"
-                    : "Remove from List"}
+                    ? t("desktopLauncher.delete.confirmTrash")
+                    : t("desktopLauncher.delete.confirm")}
               </Button>
             </div>
           </div>
@@ -746,7 +818,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
               <div className="flex items-center gap-2">
                 <Cloud className="size-4 text-[var(--accent-2)]" />
                 <h2 id="restore-vault-title" className="text-base font-semibold">
-                  Restore {restoreTarget.name}
+                  {t("desktopLauncher.restore.title", { name: restoreTarget.name })}
                 </h2>
               </div>
               <Button
@@ -755,20 +827,17 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 size="icon-sm"
                 onClick={() => setRestoreTarget(null)}
                 disabled={busy !== null}
-                aria-label="Cancel"
+                aria-label={t("desktopLauncher.cancel")}
               >
                 <X className="size-4" />
               </Button>
             </div>
 
-            <p className="text-sm text-[var(--ink-soft)]">
-              Knowlet will bind this local folder to the selected remote Vault identity before
-              pulling its Drive data.
-            </p>
+            <p className="text-sm text-[var(--ink-soft)]">{t("desktopLauncher.restore.body")}</p>
 
             <label className="mt-4 block">
               <span className="mb-1.5 block text-xs font-medium text-[var(--ink-soft)]">
-                Local folder name
+                {t("desktopLauncher.restore.folderName")}
               </span>
               <Input
                 value={restoreName}
@@ -779,13 +848,13 @@ export function DesktopVaultLauncher(): React.ReactNode {
 
             <label className="mt-3 block">
               <span className="mb-1.5 block text-xs font-medium text-[var(--ink-soft)]">
-                Location
+                {t("desktopLauncher.restore.location")}
               </span>
               <div className="flex gap-2">
                 <Input
                   value={restoreParent}
                   onChange={(event) => setRestoreParent(event.target.value)}
-                  placeholder="/Users/you/Documents"
+                  placeholder={t("desktopLauncher.create.locationPlaceholder")}
                   disabled={busy !== null}
                 />
                 <Button
@@ -794,7 +863,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
                   onClick={() => void chooseRestoreParent()}
                   disabled={busy !== null}
                 >
-                  Choose Location
+                  {t("desktopLauncher.restore.chooseLocation")}
                 </Button>
               </div>
             </label>
@@ -808,7 +877,7 @@ export function DesktopVaultLauncher(): React.ReactNode {
                     : "border-[var(--warn)]/40 bg-[var(--panel)] text-[var(--ink)]",
                 ].join(" ")}
               >
-                {restorePreview.message}
+                {previewMessage(restorePreview, t)}
               </div>
             )}
 
@@ -819,14 +888,16 @@ export function DesktopVaultLauncher(): React.ReactNode {
                 onClick={() => setRestoreTarget(null)}
                 disabled={busy !== null}
               >
-                Cancel
+                {t("desktopLauncher.cancel")}
               </Button>
               <Button
                 type="button"
                 onClick={() => void restoreRemoteVault()}
                 disabled={restoreDisabled}
               >
-                {busy === "restore" ? "Restoring..." : "Restore and Open"}
+                {busy === "restore"
+                  ? t("desktopLauncher.restore.restoring")
+                  : t("desktopLauncher.restore.submit")}
               </Button>
             </div>
           </div>
@@ -836,11 +907,54 @@ export function DesktopVaultLauncher(): React.ReactNode {
       {switchingOverlayTitle && (
         <VaultSwitchOverlay title={switchingOverlayTitle} />
       )}
+
+      <DesktopUpdateDialog
+        open={updateDialogOpen}
+        onOpenChange={setUpdateDialogOpen}
+        updater={updater}
+        returnFocusRef={updateControlRef}
+      />
     </main>
   );
 }
 
+/** When a release's backend cannot start, the launcher is the only window
+ *  left, so it offers the update itself: quiet until one is found. */
+function LauncherUpdateControl({
+  ref,
+  updater,
+  onOpen,
+}: {
+  ref: Ref<HTMLButtonElement>;
+  updater: DesktopUpdater;
+  onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!updater.supported) return null;
+
+  const busy = updater.phase === "checking" || updater.phase === "downloading";
+  const Icon = busy ? Loader2 : updater.hasUpdate ? Download : RefreshCw;
+  return (
+    <Button
+      ref={ref}
+      type="button"
+      variant={updater.hasUpdate ? "default" : "ghost"}
+      size="sm"
+      className="ml-auto shrink-0"
+      onClick={onOpen}
+      data-testid="launcher-update-button"
+      data-update-state={updater.phase}
+    >
+      <Icon className={busy ? "size-4 animate-spin" : "size-4"} />
+      {updater.hasUpdate && updater.update
+        ? t("desktopLauncher.update.available", { version: updater.update.version })
+        : t("desktopUpdate.check")}
+    </Button>
+  );
+}
+
 function VaultSwitchOverlay({ title }: { title: string }) {
+  const { t } = useTranslation();
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-black/20 px-4 backdrop-blur-[2px]"
@@ -866,7 +980,7 @@ function VaultSwitchOverlay({ title }: { title: string }) {
         <div>
           <div className="text-base font-semibold">{title}</div>
           <div className="mt-1 text-sm text-[var(--ink-soft)]">
-            Starting the local backend and checking the vault before switching.
+            {t("desktopLauncher.switching.hint")}
           </div>
         </div>
       </div>

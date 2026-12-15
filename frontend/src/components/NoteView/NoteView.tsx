@@ -91,6 +91,8 @@ import { normalizeNoteTitle } from "@/lib/noteTitle";
 import { localDate } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
 
+import { onFlushPendingEdits } from "@/lib/pendingEdits";
+
 import { AliasChipStrip } from "./AliasChipStrip";
 import {
   PropertiesContent,
@@ -1086,6 +1088,9 @@ export function NoteView({
     };
   }, [pendingLine, note.data, viewMode, onPendingLineConsumed, preserveViewMode]);
 
+  // A desktop vault switch is about to stop the backend: save now.
+  useEffect(() => onFlushPendingEdits(() => flushSave()), [flushSave]);
+
   // Flush pending edits for the previous note BEFORE remount.
   useEffect(() => {
     return () => {
@@ -1288,9 +1293,13 @@ export function NoteView({
         />
       )}
       <header className="shrink-0 px-10 pt-6 pb-3">
-        <div className="flex items-baseline justify-between gap-4">
+        {/* The title keeps at least 10rem; when the column is narrower than
+         * that plus the toolbar, the toolbar wraps below it (and its own
+         * items wrap in a very narrow column) instead of squeezing the
+         * title to a few characters per line. */}
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
           {editingTitle ? (
-            <div className="flex-1">
+            <div className="min-w-0 flex-[1_1_10rem]">
               <InlineEditInput
                 initial={note.data.title}
                 placeholder={t("note.titlePlaceholder")}
@@ -1316,7 +1325,7 @@ export function NoteView({
             </div>
           ) : (
             <h1
-              className="cursor-text rounded-sm font-serif font-semibold transition-colors hover:bg-accent/40"
+              className="min-w-0 flex-[1_1_10rem] cursor-text rounded-sm font-serif font-semibold transition-colors hover:bg-accent/40"
               style={{
                 color: "var(--ink)",
                 fontSize: 28,
@@ -1342,7 +1351,7 @@ export function NoteView({
               {note.data.title}
             </h1>
           )}
-          <div className="flex items-center gap-3">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-3">
             {/* Phase 3 Stage 2 — kind chip (knowledge / reference).
              * ADR-0029 §4.5 meta principle: type must be visible on
              * the same screen the user makes save decisions. Click

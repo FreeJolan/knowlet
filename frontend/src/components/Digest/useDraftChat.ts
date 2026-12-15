@@ -8,6 +8,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import i18n from "@/i18n";
+
 import {
   appendReplyChunk,
   applyToolResult,
@@ -97,7 +99,7 @@ export function useDraftChat(draftId: string | null) {
           } catch {
             // body was not JSON
           }
-          setError(detail || "request failed");
+          setError(detail || i18n.t("discuss.requestFailed"));
           setStatus("error");
           setMessages(dropEmptyAssistant);
           return;
@@ -129,7 +131,7 @@ export function useDraftChat(draftId: string | null) {
             } else if (ev.type === "tool_result") {
               setMessages((m) => applyToolResult(m, ev));
             } else if (ev.type === "error") {
-              streamError = formatErrorDetail(ev.message || "stream error");
+              streamError = formatErrorDetail(ev.message || i18n.t("discuss.streamError"));
             }
           }
         }
@@ -145,7 +147,7 @@ export function useDraftChat(draftId: string | null) {
           setStatus("idle");
           return;
         }
-        setError((e as Error).message || "network error");
+        setError((e as Error).message || i18n.t("discuss.networkError"));
         setStatus("error");
         setMessages(dropEmptyAssistant);
       } finally {

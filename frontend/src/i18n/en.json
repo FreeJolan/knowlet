@@ -10,7 +10,13 @@
     "daily": "Today's note",
     "newDocument": "New document",
     "quickActions": "Quick actions",
-    "digest": "Digest"
+    "digest": "Digest",
+    "externalLinkInvalid": "Only valid http:// or https:// links can be opened.",
+    "externalLinkOpenFailed": "Couldn't open this link in your browser. Try again.",
+    "reflectToday": "Today's reflection",
+    "reflectTodayHint": "Today's reflection (today's note + discussion)",
+    "discuss": "Discuss",
+    "discussHint": "Discuss this note"
   },
   "search": {
     "placeholder": "Search across all notes…",
@@ -95,7 +101,7 @@
       "downloading": "Downloading update…",
       "installing": "Installing update…",
       "restarting": "Restarting Knowlet…",
-      "error": "Update check failed"
+      "error": "Update failed"
     },
     "versionLine": "Current {{current}} → available {{next}}",
     "checkedAt": "Last checked: {{time}}",
@@ -110,6 +116,97 @@
     "openInstall": "Install update",
     "headerCheck": "Check for app updates",
     "headerAvailable": "A Knowlet update is ready to install"
+  },
+  "desktopLauncher": {
+    "title": "Choose a Vault",
+    "subtitle": "Open an existing knowledge base, or create a new folder for one.",
+    "cancel": "Cancel",
+    "desktopOnly": {
+      "create": "Vault creation is available in the Knowlet desktop app.",
+      "open": "Vault opening is available in the Knowlet desktop app.",
+      "restore": "Drive restore is available in the Knowlet desktop app.",
+      "delete": "Vault deletion is available in the Knowlet desktop app."
+    },
+    "recent": {
+      "title": "Recent Vaults",
+      "refresh": "Refresh recent vaults",
+      "empty": "No recent vaults yet.",
+      "opening": "Opening...",
+      "remove": "Remove vault from this list",
+      "removeLabel": "Remove {{name}}"
+    },
+    "create": {
+      "title": "Create New Vault",
+      "defaultName": "My Knowlet",
+      "name": "Vault name",
+      "namePlaceholder": "Research Notes",
+      "location": "Location",
+      "locationPlaceholder": "/Users/you/Documents",
+      "choose": "Choose",
+      "useSuggested": "Use \"{{name}}\" instead",
+      "submit": "Create Vault",
+      "useEmptyFolder": "Use Empty Folder",
+      "creating": "Creating...",
+      "ready": "Vault name and location are ready."
+    },
+    "preview": {
+      "ready": "Create a new vault folder at {{target}}",
+      "existing_empty": "The folder {{target}} already exists and is empty. Knowlet can initialize it as a vault.",
+      "existing_non_empty": "The folder {{target}} already exists and contains files. Choose another name or import it later.",
+      "existing_vault": "The folder {{target}} is already a Knowlet vault. Open it instead."
+    },
+    "open": {
+      "title": "Open Existing Vault",
+      "hint": "Select a folder that already contains a Knowlet `.knowlet` directory.",
+      "choose": "Choose Folder",
+      "opening": "Opening..."
+    },
+    "drive": {
+      "title": "Restore from Drive",
+      "hint": "Connect the same Google Drive account to find Vaults already synced by another device.",
+      "connect": "Connect Drive",
+      "connecting": "Connecting...",
+      "connectedAs": "Connected as {{email}}",
+      "refresh": "Refresh remote Vaults",
+      "loading": "Looking for remote Vaults...",
+      "empty": "No remote Vaults found for this Drive account.",
+      "syncedItems_one": "{{count}} synced item",
+      "syncedItems_other": "{{count}} synced items",
+      "legacy": "Found from older sync files.",
+      "restore": "Restore",
+      "restoreLabel": "Restore {{name}}"
+    },
+    "delete": {
+      "title": "Remove Vault",
+      "body": "By default, Knowlet only forgets this vault on this device. Your local folder stays where it is.",
+      "alsoTrash": "Also move the local folder to Trash",
+      "alsoTrashHint": "Cloud sync data is kept. This only affects files on this Mac.",
+      "confirm": "Remove from List",
+      "confirmTrash": "Move to Trash",
+      "removing": "Removing..."
+    },
+    "restore": {
+      "title": "Restore {{name}}",
+      "body": "Knowlet will bind this local folder to the selected remote Vault identity before pulling its Drive data.",
+      "folderName": "Local folder name",
+      "location": "Location",
+      "chooseLocation": "Choose Location",
+      "submit": "Restore and Open",
+      "restoring": "Restoring..."
+    },
+    "switching": {
+      "selected": "Opening selected Vault",
+      "restoring": "Restoring {{name}}",
+      "hint": "Starting the local backend and checking the vault before switching."
+    },
+    "update": {
+      "available": "Update to {{version}}"
+    }
+  },
+  "vaultSwitch": {
+    "opening": "Opening {{name}}",
+    "openingUnnamed": "Opening Vault",
+    "hint": "Saving your edits, then starting this vault's local backend."
   },
   "drafts": {
     "title": "Drafts",
@@ -389,7 +486,8 @@
     "creating": "Creating…",
     "saving": "Saving…",
     "running": "Running…",
-    "inheritedKind": "Creates"
+    "inheritedKind": "Creates",
+    "titleTemplatePlaceholder": "Weekly {{week}}"
   },
   "newDoc": {
     "title": "New document",
@@ -883,5 +981,79 @@
     "pushToMerged": "Push to merged",
     "pushMineLabel": "→",
     "pushTheirsLabel": "←"
+  },
+  "discuss": {
+    "title": "Discuss",
+    "reset": "Reset conversation",
+    "resetHint": "Reset this note's conversation",
+    "close": "Close discussion",
+    "emptyHint": "Ask anything about this note — it has already read what you wrote.",
+    "suggestionCheck": "Check the note for errors and gaps",
+    "suggestionPropose": "Propose a clearer rewrite",
+    "suggestionCheckPrompt": "Look through this note for mistakes, important gaps or reasoning that doesn't hold up. List the problems first and leave the note as it is.",
+    "suggestionProposePrompt": "Rewrite this note as a minimal proposal I can review in a diff: keep the meaning, make the structure clearer and the wording more precise, and drop casual or vague phrasing. Don't paste the rewritten note into the chat; nothing is applied until I confirm.",
+    "error": "Discussion error: {{detail}}",
+    "requestFailed": "request failed",
+    "streamError": "stream error",
+    "networkError": "network error",
+    "resizeComposer": "Resize the input box",
+    "resizeComposerHint": "Drag to resize the input box",
+    "placeholder": "Talk about this note… (Enter to send, Shift+Enter for a new line)",
+    "openLongForm": "Open long-form input",
+    "longFormTitle": "Long text",
+    "closeLongForm": "Close long-form input",
+    "send": "Send",
+    "stop": "Stop",
+    "stopHint": "Stop generating",
+    "generating": "Generating",
+    "proposalReady": "A reviewable edit proposal is ready.",
+    "noApplicableChange": "No changes to apply",
+    "editApplied": "Applied the current edit.",
+    "findingNoFix": "This finding has no usable fix instruction",
+    "proposeFailed": "Proposal failed: {{detail}}",
+    "genericError": "Something went wrong",
+    "checkReport": {
+      "title": "Check results",
+      "noFindings": "No clear errors or gaps that map to a specific paragraph.",
+      "paragraph": "paragraph {{n}}",
+      "paragraphUnknown": "paragraph ?",
+      "fix": "Fix"
+    },
+    "trace": {
+      "label": "Steps",
+      "calling_one": "Calling {{count}} tool",
+      "calling_other": "Calling {{count}} tools",
+      "failed_one": "Finished with errors · {{count}} tool",
+      "failed_other": "Finished with errors · {{count}} tools",
+      "done_one": "Used {{count}} tool",
+      "done_other": "Used {{count}} tools",
+      "statusCalling": "Calling tool",
+      "statusFailed": "Tool failed",
+      "statusDone": "Tool done",
+      "noChange": "No changes to apply",
+      "proposalReady": "Reviewable edit proposal ready",
+      "editApplied": "Applied the current edit",
+      "applyRejected": "Couldn't apply the current edit",
+      "draftNoChange": "No changes to apply to the draft",
+      "draftDiffReady": "Reviewable draft diff ready",
+      "draftDiffAccepted": "Draft diff accepted",
+      "draftDiffRejected": "Draft diff withdrawn",
+      "draftCommitted": "Saved as a note",
+      "findings_one": "{{count}} finding · {{summary}}",
+      "findings_other": "{{count}} findings · {{summary}}",
+      "results_one": "{{count}} result",
+      "results_other": "{{count}} results"
+    },
+    "diff": {
+      "heading": "Suggested AI edit · review side by side, then apply",
+      "reject": "Discard",
+      "apply": "Apply",
+      "applying": "Applying…",
+      "original": "Current note",
+      "proposal": "AI proposal",
+      "revertBlock": "Restore this block from the original on the left",
+      "applyStale": "The note changed after this proposal was made, so nothing was applied. Discard it and ask for a new proposal.",
+      "applyFailed": "Couldn't apply; the note is unchanged: {{detail}}"
+    }
   }
 }

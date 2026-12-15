@@ -70,6 +70,7 @@ import { QuickActionsManager } from "@/components/QuickActions/QuickActionsManag
 import { SyncChip } from "@/components/Sync/SyncChip";
 import { TabStrip } from "@/components/TabStrip/TabStrip";
 import { TemplateCreateDialog } from "@/components/Templates/TemplateCreateDialog";
+import { flushPendingEdits } from "@/lib/pendingEdits";
 import { MERGE_OPEN_EVENT, queueMergeOpen } from "@/lib/pendingMergeOpen";
 import { TagBrowser } from "@/components/TagBrowser/TagBrowser";
 import { TrashPanel } from "@/components/Trash/TrashPanel";
@@ -91,6 +92,8 @@ import { useTabs } from "@/hooks/useTabs";
  * small windows. Compute the percentage from the live window width and
  * re-derive on resize.
  */
+/** Under the desktop shell's 6 s VAULT_SWITCH_SETTLE_TIMEOUT. */
+const VAULT_SWITCH_FLUSH_TIMEOUT_MS = 5000;
 const DEFAULT_SIDEBAR_PX = 280;
 const MIN_SIDEBAR_PX = 160;
 const MAX_SIDEBAR_PERCENT = 40;
@@ -280,6 +283,13 @@ export function AppShell() {
 
     void listen<VaultSwitchPayload>("knowlet-vault-switch-start", (event) => {
       setVaultSwitching(event.payload ?? {});
+      // The desktop shell stops this backend next; let pending saves land
+      // first. It waits a little longer than this before going ahead.
+      void flushPendingEdits(qc, VAULT_SWITCH_FLUSH_TIMEOUT_MS).then(() =>
+        invoke("desktop_vault_switch_ready").catch((err: unknown) => {
+          console.error("desktop_vault_switch_ready failed", err);
+        }),
+      );
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
@@ -305,7 +315,7 @@ export function AppShell() {
       unlistenVaultSwitchStart?.();
       unlistenVaultSwitchEnd?.();
     };
-  }, [pullDigestNow]);
+  }, [pullDigestNow, qc]);
   // Phase 3 Stage 3 §3.4 — CaptureBox modal (⌘⇧V).
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureInitialUrl, setCaptureInitialUrl] = useState<string | undefined>();
@@ -896,14 +906,14 @@ export function AppShell() {
         setApplyEditError({
           proposal,
           message: stale
-            ? "笔记在生成提案后已被修改，未应用。请拒绝后重新生成提案。"
-            : `应用失败，笔记未改动：${detail}`,
+            ? t("discuss.diff.applyStale")
+            : t("discuss.diff.applyFailed", { detail }),
         });
       } finally {
         setSavingEdit(false);
       }
     },
-    [proposedEdit, qc],
+    [proposedEdit, qc, t],
   );
 
   const noteEditAppliedByAi = useCallback(() => {
@@ -1019,8 +1029,8 @@ export function AppShell() {
             <Button
               variant="ghost"
               size="icon"
-              aria-label="今日反思"
-              title="今日反思（今日笔记 + 对谈）"
+              aria-label={t("app.reflectToday")}
+              title={t("app.reflectTodayHint")}
               onClick={() => void openReflectToday()}
               data-testid="header-reflect-button"
             >
@@ -1049,8 +1059,8 @@ export function AppShell() {
             <Button
               variant="ghost"
               size="icon"
-              aria-label="对谈"
-              title="对谈这篇笔记 (⌘J)"
+              aria-label={t("app.discuss")}
+              title={t("app.discussHint") + " (⌘J)"}
               onClick={() => setDiscussOpen((v) => !v)}
               disabled={!selectedNoteId}
               data-testid="header-discuss-button"
@@ -1425,15 +1435,14 @@ export function AppShell() {
         }}
       />
       {vaultSwitching && (
-        <VaultSwitchBlockingOverlay
-          vaultName={vaultSwitching.vault_name ?? "Vault"}
-        />
+        <VaultSwitchBlockingOverlay vaultName={vaultSwitching.vault_name} />
       )}
     </>
   );
 }
 
-function VaultSwitchBlockingOverlay({ vaultName }: { vaultName: string }) {
+function VaultSwitchBlockingOverlay({ vaultName }: { vaultName?: string }) {
+  const { t } = useTranslation();
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-black/20 px-4 backdrop-blur-[2px]"
@@ -1457,10 +1466,12 @@ function VaultSwitchBlockingOverlay({ vaultName }: { vaultName: string }) {
           <Loader2 className="size-6 animate-spin text-[var(--accent-2)]" />
         </div>
         <div>
-          <div className="text-base font-semibold">Opening {vaultName}</div>
-          <div className="mt-1 text-sm text-[var(--ink-soft)]">
-            Starting a fresh local backend before Knowlet switches windows.
+          <div className="text-base font-semibold">
+            {vaultName
+              ? t("vaultSwitch.opening", { name: vaultName })
+              : t("vaultSwitch.openingUnnamed")}
           </div>
+          <div className="mt-1 text-sm text-[var(--ink-soft)]">{t("vaultSwitch.hint")}</div>
         </div>
       </div>
     </div>
