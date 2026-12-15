@@ -70,6 +70,7 @@ import { QuickActionsManager } from "@/components/QuickActions/QuickActionsManag
 import { SyncChip } from "@/components/Sync/SyncChip";
 import { TabStrip } from "@/components/TabStrip/TabStrip";
 import { TemplateCreateDialog } from "@/components/Templates/TemplateCreateDialog";
+import { flushPendingEdits } from "@/lib/pendingEdits";
 import { MERGE_OPEN_EVENT, queueMergeOpen } from "@/lib/pendingMergeOpen";
 import { TagBrowser } from "@/components/TagBrowser/TagBrowser";
 import { TrashPanel } from "@/components/Trash/TrashPanel";
@@ -91,6 +92,8 @@ import { useTabs } from "@/hooks/useTabs";
  * small windows. Compute the percentage from the live window width and
  * re-derive on resize.
  */
+/** Under the desktop shell's 6 s VAULT_SWITCH_SETTLE_TIMEOUT. */
+const VAULT_SWITCH_FLUSH_TIMEOUT_MS = 5000;
 const DEFAULT_SIDEBAR_PX = 280;
 const MIN_SIDEBAR_PX = 160;
 const MAX_SIDEBAR_PERCENT = 40;
@@ -280,6 +283,13 @@ export function AppShell() {
 
     void listen<VaultSwitchPayload>("knowlet-vault-switch-start", (event) => {
       setVaultSwitching(event.payload ?? {});
+      // The desktop shell stops this backend next; let pending saves land
+      // first. It waits a little longer than this before going ahead.
+      void flushPendingEdits(qc, VAULT_SWITCH_FLUSH_TIMEOUT_MS).then(() =>
+        invoke("desktop_vault_switch_ready").catch((err: unknown) => {
+          console.error("desktop_vault_switch_ready failed", err);
+        }),
+      );
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
@@ -305,7 +315,7 @@ export function AppShell() {
       unlistenVaultSwitchStart?.();
       unlistenVaultSwitchEnd?.();
     };
-  }, [pullDigestNow]);
+  }, [pullDigestNow, qc]);
   // Phase 3 Stage 3 §3.4 — CaptureBox modal (⌘⇧V).
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureInitialUrl, setCaptureInitialUrl] = useState<string | undefined>();

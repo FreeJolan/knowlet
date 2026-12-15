@@ -73,6 +73,8 @@ import {
 import { apiErrorDetail } from "@/lib/apiError";
 import { QK } from "@/lib/queryClient";
 
+import { onFlushPendingEdits } from "@/lib/pendingEdits";
+
 import { DigestFolderCommitDialog } from "./DigestFolderCommitDialog";
 import { DigestDraftNoteSurface } from "./DigestDraftNoteSurface";
 import { DigestSourcePanel } from "./DigestSourcePanel";
@@ -1097,7 +1099,7 @@ function ReviewOverlay({
   // still waiting for the debounced autosave or typed while a save was in
   // flight: send them now. The result only updates the cache — it belongs
   // to the item being left, not to whatever the editor shows next.
-  const flushDraftEdits = useCallback(() => {
+  const flushDraftEdits = useCallback((): Promise<void> | undefined => {
     clearAutosaveTimer();
     const current = draftResultRef.current;
     if (!current) return;
@@ -1108,7 +1110,7 @@ function ReviewOverlay({
     const seq = latestSaveSeqRef.current + 1;
     latestSaveSeqRef.current = seq;
     const title = edit.title.trim() || current.draft.title;
-    updateDraft(draftId, normalizeDraftEdit(edit)).then(
+    return updateDraft(draftId, normalizeDraftEdit(edit)).then(
       (draft) => rememberDraft(draft, seq),
       () => {
         setDraftError(`${title}: ${t("digest.draftSaveFailed")}`);
@@ -1119,6 +1121,15 @@ function ReviewOverlay({
   useEffect(() => {
     flushDraftEditsRef.current = flushDraftEdits;
   }, [flushDraftEdits]);
+  // A desktop vault switch is about to stop the backend: save now.
+  useEffect(
+    () =>
+      onFlushPendingEdits(({ waitFor }) => {
+        const write = flushDraftEditsRef.current();
+        if (write) waitFor(write);
+      }),
+    [],
+  );
 
   useEffect(
     () => () => {

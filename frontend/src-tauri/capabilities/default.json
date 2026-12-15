@@ -12,6 +12,7 @@
     "process:allow-restart",
     "window-state:default",
     "allow-desktop-set-digest-status",
+    "allow-desktop-vault-switch-ready",
     {
       "identifier": "opener:allow-open-url",
       "allow": [

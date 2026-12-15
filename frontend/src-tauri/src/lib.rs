@@ -5,6 +5,7 @@ pub mod recent_vaults;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -50,6 +51,9 @@ const DRIVE_ACCOUNT_VAULT_DIR: &str = "drive-account-vault";
 /// A new window stays hidden until its first page load finishes; a load that
 /// fails or hangs must still not leave the app without a visible window.
 const WINDOW_REVEAL_FALLBACK: Duration = Duration::from_secs(3);
+/// How long a vault switch waits for the open window to finish its pending
+/// saves before stopping the backend those saves go to.
+const VAULT_SWITCH_SETTLE_TIMEOUT: Duration = Duration::from_secs(6);
 
 struct DesktopState {
     backend: Mutex<Option<BackendProcess>>,
@@ -57,6 +61,9 @@ struct DesktopState {
     // two backends never start for the same vault. Lock order: this before
     // `backend`, and never held by main-thread code.
     vault_switch: Mutex<()>,
+    // Set while a vault switch waits for the main window to report that its
+    // pending saves have landed (`desktop_vault_switch_ready`).
+    switch_settled: Mutex<Option<SyncSender<()>>>,
     // Last status the main window reported; the page only reports changes,
     // so a rebuilt menu must not fall back to "Idle".
     digest_status: Mutex<String>,
@@ -149,6 +156,20 @@ fn desktop_set_digest_status(
         .unwrap_or_else(PoisonError::into_inner)
         .clone_from(&status);
     update_digest_menu_status(&app, &status)
+}
+
+/// The main window calls this after a vault-switch-start event once its
+/// pending saves have landed; the switch then stops the backend they go to.
+#[tauri::command]
+fn desktop_vault_switch_ready(state: tauri::State<'_, DesktopState>) {
+    if let Some(settled) = state
+        .switch_settled
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        let _ = settled.try_send(());
+    }
 }
 
 #[tauri::command]
@@ -430,11 +451,13 @@ pub fn run() {
         .manage(DesktopState {
             backend: Mutex::new(None),
             vault_switch: Mutex::new(()),
+            switch_settled: Mutex::new(None),
             digest_status: Mutex::new(DIGEST_STATUS_IDLE.to_string()),
         })
         .invoke_handler(tauri::generate_handler![
             desktop_status,
             desktop_set_digest_status,
+            desktop_vault_switch_ready,
             desktop_recent_vaults,
             desktop_choose_vault_parent,
             desktop_pick_existing_vault,
@@ -956,43 +979,138 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
     let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
     let port_path = backend_port_path(app).ok();
     let preferred_port = port_path.as_deref().and_then(load_preferred_port);
-    emit_vault_switch_start(app, &vault);
-    let backend = match BackendProcess::start(vault.clone(), frontend_dist, preferred_port) {
-        Ok(backend) => backend,
-        Err(err) => {
-            emit_vault_switch_end(app);
-            return Err(err);
-        }
-    };
-    let url = backend.url.clone();
-    if let Err(err) = open_main_window(app, &url) {
-        emit_vault_switch_end(app);
-        return Err(err);
-    }
-    if let Some(path) = &port_path {
-        remember_backend_port(path, preferred_port, backend.port, current_port);
-    }
+    announce_vault_switch(app, &vault, current_vault.is_some());
 
+    // Taken out of the state (and stopped by swap_backend) outside the state
+    // lock: a graceful shutdown takes seconds and desktop_status must stay
+    // responsive. The switch lock still keeps a second switch out.
     let previous = state
         .backend
         .lock()
         .map_err(|_| "desktop backend state lock poisoned".to_string())?
-        .replace(backend);
-    record_vault_as_recent(app, &vault);
-    let menu_result = refresh_desktop_menu(app);
-    close_vault_launcher(app);
-    // Stopped outside the state lock (a graceful shutdown takes seconds and
-    // desktop_status must stay responsive) but inside the switch lock, so a
-    // quick switch back cannot start a second backend on the same vault.
-    if let Some(mut previous) = previous {
-        previous.stop();
-    }
-    menu_result?;
+        .take();
+    let swap = swap_backend(
+        previous.map(|backend| {
+            let vault = backend.vault.clone();
+            (backend, vault)
+        }),
+        &vault,
+        |mut previous| previous.stop(),
+        |vault| BackendProcess::start(vault.to_path_buf(), frontend_dist.clone(), preferred_port),
+    );
 
-    Ok(DesktopStatus {
-        backend_url: url,
-        vault: vault.display().to_string(),
-    })
+    match swap {
+        BackendSwap::Switched(backend) => {
+            let url = backend.url.clone();
+            if let Some(path) = &port_path {
+                remember_backend_port(path, preferred_port, backend.port, current_port);
+            }
+            set_running_backend(&state, backend)?;
+            if let Err(err) = open_main_window(app, &url) {
+                emit_vault_switch_end(app);
+                return Err(err);
+            }
+            record_vault_as_recent(app, &vault);
+            let menu_result = refresh_desktop_menu(app);
+            close_vault_launcher(app);
+            menu_result?;
+            Ok(DesktopStatus {
+                backend_url: url,
+                vault: vault.display().to_string(),
+            })
+        }
+        BackendSwap::Restored { previous, error } => {
+            let url = previous.url.clone();
+            set_running_backend(&state, previous)?;
+            // The page lost its backend while it was stopped; reload it.
+            let _ = open_main_window(app, &url);
+            emit_vault_switch_end(app);
+            Err(error)
+        }
+        BackendSwap::Failed { error } => {
+            if current_vault.is_some() {
+                if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+                    let _ = window.close();
+                }
+                let _ = show_vault_launcher(app);
+            }
+            let _ = refresh_desktop_menu(app);
+            Err(error)
+        }
+    }
+}
+
+/// How a vault switch replaced the running backend.
+enum BackendSwap<B> {
+    /// The requested vault's backend is running.
+    Switched(B),
+    /// The requested vault failed to start; the previous vault runs again.
+    Restored { previous: B, error: String },
+    /// Nothing is running: the requested vault failed, and so did the
+    /// previous one (or there was none).
+    Failed { error: String },
+}
+
+/// Stops the running backend before starting the requested vault's, so the
+/// new one can bind the same port. The port is part of the main window's
+/// origin, and theme, open tabs, Discuss history and unsaved-text recovery
+/// live in that origin's localStorage; starting the new backend first forced
+/// it onto a temporary port for the rest of the session. If the requested
+/// vault fails to start, the previous vault is started again (on the same
+/// port, now free) so a failed switch leaves the user where they were.
+fn swap_backend<B>(
+    running: Option<(B, PathBuf)>,
+    requested: &Path,
+    stop: impl FnOnce(B),
+    mut start: impl FnMut(&Path) -> Result<B, String>,
+) -> BackendSwap<B> {
+    let previous_vault = running.map(|(backend, vault)| {
+        stop(backend);
+        vault
+    });
+    let error = match start(requested) {
+        Ok(backend) => return BackendSwap::Switched(backend),
+        Err(error) => error,
+    };
+    match previous_vault.map(|vault| start(&vault)) {
+        Some(Ok(previous)) => BackendSwap::Restored { previous, error },
+        Some(Err(restore_error)) => BackendSwap::Failed {
+            error: format!("{error}\n\nThe previous vault could not be reopened either: {restore_error}"),
+        },
+        None => BackendSwap::Failed { error },
+    }
+}
+
+fn set_running_backend(state: &DesktopState, backend: BackendProcess) -> Result<(), String> {
+    *state
+        .backend
+        .lock()
+        .map_err(|_| "desktop backend state lock poisoned".to_string())? = Some(backend);
+    Ok(())
+}
+
+/// Shows the switching overlay in the main window and, when that window has
+/// a vault open, waits (bounded) for it to report that its pending saves
+/// have landed: the backend they go to is stopped next.
+fn announce_vault_switch(app: &tauri::AppHandle, vault: &Path, has_open_vault: bool) {
+    let window_open = app.get_webview_window(WINDOW_MAIN).is_some();
+    if !(has_open_vault && window_open) {
+        emit_vault_switch_start(app, vault);
+        return;
+    }
+    let state = app.state::<DesktopState>();
+    let (settled, wait) = sync_channel(1);
+    *state
+        .switch_settled
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(settled);
+    emit_vault_switch_start(app, vault);
+    let _ = wait.recv_timeout(VAULT_SWITCH_SETTLE_TIMEOUT);
+    state
+        .switch_settled
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
 }
 
 fn resolve_startup_vault(
@@ -1447,6 +1565,83 @@ mod tests {
                 "vault launcher cannot call {command}"
             );
         }
+    }
+
+    /// A stand-in backend: records what happened to it in a shared log.
+    struct FakeBackend(&'static str);
+
+    fn run_swap(
+        running: Option<&'static str>,
+        requested: &'static str,
+        healthy: &[&'static str],
+    ) -> (super::BackendSwap<FakeBackend>, Vec<String>) {
+        let log = std::cell::RefCell::new(Vec::new());
+        let swap = super::swap_backend(
+            running.map(|vault| (FakeBackend(vault), std::path::PathBuf::from(vault))),
+            std::path::Path::new(requested),
+            |backend| log.borrow_mut().push(format!("stop {}", backend.0)),
+            |vault| {
+                let vault = vault.to_str().unwrap();
+                log.borrow_mut().push(format!("start {vault}"));
+                let name = *healthy
+                    .iter()
+                    .find(|name| **name == vault)
+                    .ok_or_else(|| format!("{vault} failed"))?;
+                Ok(FakeBackend(name))
+            },
+        );
+        (swap, log.into_inner())
+    }
+
+    #[test]
+    fn vault_switch_stops_the_running_backend_before_starting_the_next() {
+        // Starting first made the next backend miss the preferred port (the
+        // page origin, so localStorage) for the rest of the session.
+        let (swap, log) = run_swap(Some("/a"), "/b", &["/a", "/b"]);
+        assert_eq!(log, ["stop /a", "start /b"]);
+        assert!(matches!(swap, super::BackendSwap::Switched(FakeBackend("/b"))));
+    }
+
+    #[test]
+    fn failed_vault_switch_reopens_the_previous_vault() {
+        let (swap, log) = run_swap(Some("/a"), "/b", &["/a"]);
+        assert_eq!(log, ["stop /a", "start /b", "start /a"]);
+        match swap {
+            super::BackendSwap::Restored { previous, error } => {
+                assert_eq!(previous.0, "/a");
+                assert_eq!(error, "/b failed");
+            }
+            _ => panic!("expected the previous vault to be restored"),
+        }
+    }
+
+    #[test]
+    fn failed_vault_switch_reports_both_errors_when_nothing_restarts() {
+        let (swap, log) = run_swap(Some("/a"), "/b", &[]);
+        assert_eq!(log, ["stop /a", "start /b", "start /a"]);
+        match swap {
+            super::BackendSwap::Failed { error } => {
+                assert!(error.starts_with("/b failed"), "{error}");
+                assert!(error.contains("/a failed"), "{error}");
+            }
+            _ => panic!("expected the switch to fail"),
+        }
+    }
+
+    #[test]
+    fn first_vault_open_has_nothing_to_stop_or_restore() {
+        let (swap, log) = run_swap(None, "/b", &[]);
+        assert_eq!(log, ["start /b"]);
+        assert!(matches!(swap, super::BackendSwap::Failed { error } if error == "/b failed"));
+    }
+
+    #[test]
+    fn main_window_may_report_that_a_vault_switch_can_proceed() {
+        assert!(command_allowed(
+            "desktop_vault_switch_ready",
+            "main",
+            Some("http://127.0.0.1:*")
+        ));
     }
 
     #[test]

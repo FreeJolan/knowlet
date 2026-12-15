@@ -91,6 +91,8 @@ import { normalizeNoteTitle } from "@/lib/noteTitle";
 import { localDate } from "@/lib/placeholders";
 import { QK } from "@/lib/queryClient";
 
+import { onFlushPendingEdits } from "@/lib/pendingEdits";
+
 import { AliasChipStrip } from "./AliasChipStrip";
 import {
   PropertiesContent,
@@ -1085,6 +1087,9 @@ export function NoteView({
       cancelled = true;
     };
   }, [pendingLine, note.data, viewMode, onPendingLineConsumed, preserveViewMode]);
+
+  // A desktop vault switch is about to stop the backend: save now.
+  useEffect(() => onFlushPendingEdits(() => flushSave()), [flushSave]);
 
   // Flush pending edits for the previous note BEFORE remount.
   useEffect(() => {
