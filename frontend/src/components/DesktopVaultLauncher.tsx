@@ -13,9 +13,14 @@ import {
   X,
 } from "lucide-react";
 import type { TFunction } from "i18next";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  DesktopUpdateDialog,
+  useDesktopUpdater,
+  type DesktopUpdater,
+} from "@/components/DesktopUpdate";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { applyLanguage, systemLanguage } from "@/i18n";
@@ -100,6 +105,9 @@ function previewMessage(preview: NewVaultPreview, t: TFunction): string {
 
 export function DesktopVaultLauncher(): React.ReactNode {
   const { t } = useTranslation();
+  const updater = useDesktopUpdater();
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const updateControlRef = useRef<HTMLButtonElement>(null);
   const [recent, setRecent] = useState<RecentVaultSummary[]>([]);
   // Until edited, the name follows the UI language, which can settle after
   // the first render.
@@ -144,6 +152,12 @@ export function DesktopVaultLauncher(): React.ReactNode {
     preview?.status === "existing_empty"
       ? t("desktopLauncher.create.useEmptyFolder")
       : t("desktopLauncher.create.submit");
+
+  function openUpdateDialog() {
+    setUpdateDialogOpen(true);
+    // The quiet control reads "Check for updates", so it checks.
+    if (!updater.hasUpdate && !updater.isBusy) void updater.checkForUpdate();
+  }
 
   const refreshRecent = useCallback(async () => {
     setError("");
@@ -422,18 +436,27 @@ export function DesktopVaultLauncher(): React.ReactNode {
     <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <div className="mx-auto grid min-h-screen w-full max-w-6xl grid-cols-[minmax(0,0.86fr)_minmax(340px,0.64fr)] gap-8 px-10 py-9">
         <section className="flex min-h-0 flex-col">
-          <div className="mb-7 flex items-center gap-3">
-            <div className="grid size-11 place-items-center rounded-xl border border-[var(--line)] bg-[var(--panel)]">
-              <HardDrive className="size-5 text-[var(--accent-2)]" />
+          {/* In a narrow window the update control wraps under the title
+              instead of squeezing it. */}
+          <div className="mb-7 flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3">
+              <div className="grid size-11 shrink-0 place-items-center rounded-xl border border-[var(--line)] bg-[var(--panel)]">
+                <HardDrive className="size-5 text-[var(--accent-2)]" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold tracking-normal">
+                  {t("desktopLauncher.title")}
+                </h1>
+                <p className="mt-1 text-sm text-[var(--ink-soft)]">
+                  {t("desktopLauncher.subtitle")}
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-2xl font-semibold tracking-normal">
-                {t("desktopLauncher.title")}
-              </h1>
-              <p className="mt-1 text-sm text-[var(--ink-soft)]">
-                {t("desktopLauncher.subtitle")}
-              </p>
-            </div>
+            <LauncherUpdateControl
+              ref={updateControlRef}
+              updater={updater}
+              onOpen={openUpdateDialog}
+            />
           </div>
 
           <div
@@ -884,7 +907,49 @@ export function DesktopVaultLauncher(): React.ReactNode {
       {switchingOverlayTitle && (
         <VaultSwitchOverlay title={switchingOverlayTitle} />
       )}
+
+      <DesktopUpdateDialog
+        open={updateDialogOpen}
+        onOpenChange={setUpdateDialogOpen}
+        updater={updater}
+        returnFocusRef={updateControlRef}
+      />
     </main>
+  );
+}
+
+/** When a release's backend cannot start, the launcher is the only window
+ *  left, so it offers the update itself: quiet until one is found. */
+function LauncherUpdateControl({
+  ref,
+  updater,
+  onOpen,
+}: {
+  ref: Ref<HTMLButtonElement>;
+  updater: DesktopUpdater;
+  onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!updater.supported) return null;
+
+  const busy = updater.phase === "checking" || updater.phase === "downloading";
+  const Icon = busy ? Loader2 : updater.hasUpdate ? Download : RefreshCw;
+  return (
+    <Button
+      ref={ref}
+      type="button"
+      variant={updater.hasUpdate ? "default" : "ghost"}
+      size="sm"
+      className="ml-auto shrink-0"
+      onClick={onOpen}
+      data-testid="launcher-update-button"
+      data-update-state={updater.phase}
+    >
+      <Icon className={busy ? "size-4 animate-spin" : "size-4"} />
+      {updater.hasUpdate && updater.update
+        ? t("desktopLauncher.update.available", { version: updater.update.version })
+        : t("desktopUpdate.check")}
+    </Button>
   );
 }
 
