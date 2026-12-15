@@ -71,10 +71,10 @@ try {
     await overlay.waitFor({ state: "visible", timeout: 2000 });
     const text = await overlay.textContent();
     assert(
-      text?.includes("正在打开“Research Vault”") && text.includes("正在启动新的本地后端"),
+      text?.includes("正在打开“Research Vault”") && text.includes("正在保存你的修改"),
       `overlay is localized — got ${JSON.stringify(text)}`,
     );
-    assert(!/Opening|Starting/.test(text ?? ""), "no English left in the overlay");
+    assert(!/Opening|Saving/.test(text ?? ""), "no English left in the overlay");
 
     const card = overlay.locator("div").first();
     const background = await card.evaluate((el) => getComputedStyle(el).backgroundColor);
