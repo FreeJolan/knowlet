@@ -5,6 +5,7 @@
   "windows": ["vault-launcher"],
   "permissions": [
     "allow-desktop-recent-vaults",
+    "allow-desktop-ui-language",
     "allow-desktop-choose-vault-parent",
     "allow-desktop-pick-existing-vault",
     "allow-desktop-preview-new-vault",

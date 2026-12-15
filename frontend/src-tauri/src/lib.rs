@@ -16,6 +16,7 @@ use backend::{
 };
 use backend_port::{load_preferred_port, save_preferred_port, should_persist_port};
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
+use vault_language::recent_vault_ui_language;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::webview::PageLoadEvent;
@@ -160,6 +161,14 @@ fn desktop_recent_vaults(app: tauri::AppHandle) -> Vec<RecentVaultSummary> {
         .iter()
         .map(|path| recent_vault_summary(path))
         .collect()
+}
+
+/// The launcher has no backend to ask for the UI language, so it takes the
+/// language of the vault the app would reopen. `None` = unknown, and the
+/// launcher uses the system language.
+#[tauri::command]
+fn desktop_ui_language(app: tauri::AppHandle) -> Option<String> {
+    recent_vault_ui_language(&recent_vaults_path(&app).ok()?)
 }
 
 #[tauri::command]
@@ -436,6 +445,7 @@ pub fn run() {
             desktop_status,
             desktop_set_digest_status,
             desktop_recent_vaults,
+            desktop_ui_language,
             desktop_choose_vault_parent,
             desktop_pick_existing_vault,
             desktop_preview_new_vault,

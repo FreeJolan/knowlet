@@ -8,6 +8,7 @@ const APP_COMMANDS: &[&str] = &[
     "desktop_status",
     "desktop_set_digest_status",
     "desktop_recent_vaults",
+    "desktop_ui_language",
     "desktop_choose_vault_parent",
     "desktop_pick_existing_vault",
     "desktop_preview_new_vault",
