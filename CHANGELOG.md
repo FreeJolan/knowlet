@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.0.28] - 2026-12-15
+
+Desktop follow-up release: web links open in your browser, switching
+vaults keeps your settings, and the vault launcher can update the app and
+follows the app language.
+
+Desktop
+
+- Web links (http and https) in notes, Digest drafts, source fields and AI
+  conversations open in the system browser instead of replacing the Knowlet
+  window. Internal links, tags and downloads work as before; other kinds of
+  links are refused with a notice, and a quick double click opens the page
+  once.
+- Switching vaults keeps the theme, open tabs, Discuss history and
+  unsaved-text recovery: the next vault's backend now reuses the same local
+  port instead of a temporary one. Edits still waiting to be autosaved are
+  saved before the switch, and if the other vault fails to open, the vault
+  you were in opens again.
+- The vault launcher checks for updates and can install them, so a version
+  whose backend fails to start can still be updated from inside the app.
+- The vault launcher and the vault-switching screen follow the app language
+  (English or Chinese).
+
+Editor and app
+
+- The Discuss pane, its edit review and its tool steps follow the app
+  language instead of always showing Chinese, and the two suggestion chips
+  send their prompt in that language.
+- A new template is already in the Templates tree when its dialog closes.
+- Opening a Digest card's source link from the keyboard no longer also
+  selects the card, and a source toggle shows its new state right away.
+- Error messages in the Digest chats and the untitled-note label in the
+  file tree follow the app language.
+
 ## [0.0.27] - 2026-12-15
 
 Bug fix release from a second full-codebase review: a smoother desktop
