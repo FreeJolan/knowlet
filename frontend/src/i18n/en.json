@@ -206,7 +206,7 @@
   "vaultSwitch": {
     "opening": "Opening {{name}}",
     "openingUnnamed": "Opening Vault",
-    "hint": "Starting a fresh local backend before Knowlet switches windows."
+    "hint": "Saving your edits, then starting this vault's local backend."
   },
   "drafts": {
     "title": "Drafts",

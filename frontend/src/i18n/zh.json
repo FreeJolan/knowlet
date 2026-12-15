@@ -205,7 +205,7 @@
   "vaultSwitch": {
     "opening": "正在打开“{{name}}”",
     "openingUnnamed": "正在打开笔记库",
-    "hint": "正在启动新的本地后端，随后切换窗口。"
+    "hint": "正在保存你的修改，然后启动这个笔记库的本地后端。"
   },
   "drafts": {
     "title": "草稿 / Drafts",
