@@ -1301,6 +1301,20 @@ mod tests {
         assert!(has_window(super::WINDOW_VAULT_LAUNCHER));
     }
 
+    #[test]
+    fn vault_launcher_can_install_updates_and_restart() {
+        // When a release's backend cannot start, the launcher is the only
+        // window left, so it must be able to install the fix. Its page is a
+        // local app page, which a capability covers unless it sets
+        // `local: false`.
+        for permission in ["updater:default", "process:allow-restart"] {
+            assert!(
+                permission_allowed(permission, super::WINDOW_VAULT_LAUNCHER, None),
+                "vault launcher is not granted {permission}"
+            );
+        }
+    }
+
     fn desktop_capabilities() -> Vec<serde_json::Value> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
         let mut capabilities = std::fs::read_dir(&dir)
@@ -1337,10 +1351,10 @@ mod tests {
         commands
     }
 
-    /// Whether some capability lets `window` call `command` from `origin`
-    /// (`None` = the app's own local pages, `Some(url)` = a remote pattern).
-    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
-        let permission = format!("allow-{}", command.replace('_', "-"));
+    /// Whether some capability grants `permission` to `window` for pages from
+    /// `origin` (`None` = the app's own local pages, `Some(url)` = a remote
+    /// pattern).
+    fn permission_allowed(permission: &str, window: &str, origin: Option<&str>) -> bool {
         desktop_capabilities().iter().any(|capability| {
             let origin_allowed = match origin {
                 None => capability["local"].as_bool().unwrap_or(true),
@@ -1348,8 +1362,14 @@ mod tests {
             };
             origin_allowed
                 && json_strings(&capability["windows"]).contains(&window)
-                && json_strings(&capability["permissions"]).contains(&permission.as_str())
+                && json_strings(&capability["permissions"]).contains(&permission)
         })
+    }
+
+    /// Whether some capability lets `window` call app command `command`.
+    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
+        let permission = format!("allow-{}", command.replace('_', "-"));
+        permission_allowed(&permission, window, origin)
     }
 
     #[test]
