@@ -899,6 +899,8 @@
     "emptyHint": "Ask anything about this note — it has already read what you wrote.",
     "suggestionCheck": "Check the note for errors and gaps",
     "suggestionPropose": "Propose a clearer rewrite",
+    "suggestionCheckPrompt": "Look through this note for mistakes, important gaps or reasoning that doesn't hold up. List the problems first and leave the note as it is.",
+    "suggestionProposePrompt": "Rewrite this note as a minimal proposal I can review in a diff: keep the meaning, make the structure clearer and the wording more precise, and drop casual or vague phrasing. Don't paste the rewritten note into the chat; nothing is applied until I confirm.",
     "error": "Discussion error: {{detail}}",
     "requestFailed": "request failed",
     "streamError": "stream error",

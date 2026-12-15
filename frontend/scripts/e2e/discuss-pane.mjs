@@ -136,7 +136,7 @@ try {
       await resizedChip.click();
       const sent = page
         .locator('[data-testid="discuss-message-user"]')
-        .filter({ hasText: "帮我看看这篇笔记是否有不对的地方" })
+        .filter({ hasText: "Look through this note for mistakes" })
         .first();
       await sent.waitFor({ state: "visible", timeout: 3000 });
       await page
@@ -145,7 +145,7 @@ try {
         .first()
         .waitFor({ state: "visible", timeout: 3000 });
       assert(
-        streamedPrompt.includes("帮我看看这篇笔记是否有不对的地方"),
+        streamedPrompt.includes("Look through this note for mistakes"),
         `suggestion should send the full prompt through the chat stream: ${streamedPrompt}`,
       );
       assert(!checkCalled, "suggestion should not call the check-note endpoint");
@@ -170,7 +170,7 @@ try {
     assert(
       (await page
         .locator('[data-testid="discuss-message-user"]')
-        .filter({ hasText: "帮我看看这篇笔记是否有不对的地方" })
+        .filter({ hasText: "Look through this note for mistakes" })
         .count()) === 0,
       "reset clears the current note's visible chat history",
     );
@@ -185,7 +185,7 @@ try {
     assert(
       (await page
         .locator('[data-testid="discuss-message-user"]')
-        .filter({ hasText: "帮我看看这篇笔记是否有不对的地方" })
+        .filter({ hasText: "Look through this note for mistakes" })
         .count()) === 0,
       "reset removes persisted chat history for this note",
     );
@@ -1067,7 +1067,7 @@ try {
     await page.locator('[data-testid="discuss-suggestion-propose"]').click();
     await page
       .locator('[data-testid="discuss-message-user"]')
-      .filter({ hasText: "请为这篇笔记生成一个可在 diff 中审阅的最小改写提案" })
+      .filter({ hasText: "Rewrite this note as a minimal proposal" })
       .first()
       .waitFor({ state: "visible", timeout: 3000 });
     await page
@@ -1076,7 +1076,7 @@ try {
       .first()
       .waitFor({ state: "visible", timeout: 3000 });
     assert(
-      streamedPrompt.includes("请为这篇笔记生成一个可在 diff 中审阅的最小改写提案"),
+      streamedPrompt.includes("Rewrite this note as a minimal proposal"),
       `proposal suggestion should send the full prompt through the chat stream: ${streamedPrompt}`,
     );
     assert(!proposeEditCalled, "proposal suggestion should not call propose-edit");

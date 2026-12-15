@@ -24,8 +24,7 @@ function sse(events) {
 
 /** Every text node plus the aria-label / title / placeholder strings under
  *  `locator` (closed <details> included). The suggestion chips' title is
- *  the exact prompt sent to the model, which is not UI copy, so it is
- *  skipped. */
+ *  the prompt they send, which follows the UI language too. */
 async function surfaceStrings(locator) {
   return locator.evaluate((root) => {
     const out = [];
@@ -36,9 +35,6 @@ async function surfaceStrings(locator) {
     }
     for (const el of [root, ...root.querySelectorAll("*")]) {
       for (const attr of ["aria-label", "title", "placeholder"]) {
-        if (attr === "title" && el.matches('[data-testid^="discuss-suggestion-"]')) {
-          continue;
-        }
         const value = el.getAttribute(attr);
         if (value) out.push(`[${attr}] ${value}`);
       }
@@ -160,6 +156,40 @@ async function runLanguage(language) {
       } finally {
         // Let the held reply land either way so later steps start idle.
         await answer.waitFor({ state: "visible", timeout: 5000 });
+        await page.unroute("**/api/chat/note/*/stream");
+      }
+    });
+
+    await runTest(`[${language}] suggestion chip sends a prompt in the UI language`, async () => {
+      let sent = "";
+      await page.route("**/api/chat/note/*/stream", async (route) => {
+        sent = route.request().postDataJSON()?.text ?? "";
+        await route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: sse([
+            { type: "reply_chunk", text: "CHIP_REPLY" },
+            { type: "turn_done", final_text: "CHIP_REPLY" },
+          ]),
+        });
+      });
+      try {
+        const reset = page.locator('[data-testid="discuss-reset"]');
+        if (await reset.isEnabled()) await reset.click();
+        await page.locator('[data-testid="discuss-suggestion-check"]').click();
+        await page
+          .locator('[data-testid="discuss-answer"]')
+          .filter({ hasText: "CHIP_REPLY" })
+          .waitFor({ state: "visible", timeout: 5000 });
+        const bubble =
+          (await page.locator('[data-testid="discuss-message-user"]').last().textContent()) ?? "";
+        if (language === "en") {
+          assert(!CJK.test(sent), `English chip sent a Chinese prompt: ${sent}`);
+          assert(!CJK.test(bubble), `English chip shows a Chinese message: ${bubble}`);
+        } else {
+          assert(sent.includes("帮我看看这篇笔记"), `Chinese chip prompt changed: ${sent}`);
+        }
+      } finally {
         await page.unroute("**/api/chat/note/*/stream");
       }
     });

@@ -898,6 +898,8 @@
     "emptyHint": "就这篇笔记问点什么——它已经读过你写的内容。",
     "suggestionCheck": "看看笔记是否有错漏",
     "suggestionPropose": "提出一版更清晰的改写",
+    "suggestionCheckPrompt": "帮我看看这篇笔记是否有不对的地方、关键遗漏或站不住的推理。请先指出问题，不要直接改正文。",
+    "suggestionProposePrompt": "请为这篇笔记生成一个可在 diff 中审阅的最小改写提案：在尽量保留原意的前提下，让结构更清楚、表达更准确，并删掉口语化或含混的表达。不要直接把整篇改写正文贴在聊天里，修改必须等我确认后才能应用。",
     "error": "对谈出错：{{detail}}",
     "requestFailed": "请求失败",
     "streamError": "流式响应出错",

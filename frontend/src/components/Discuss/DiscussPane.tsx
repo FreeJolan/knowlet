@@ -38,24 +38,23 @@ import { useNoteChat } from "./useNoteChat";
 
 type SuggestionAction = "check" | "propose";
 
-// `prompt` is the exact text sent to the model (and echoed as the user's
-// message), so it is not localized; only the chip label is.
+// The prompt is sent as the user's message, in the UI language. The backend
+// routes "propose" to the edit-proposal tool by its request markers and
+// keeps "check" a discussion (tests/test_discuss_suggestion_prompts.py).
 const DISCUSS_SUGGESTIONS: Array<{
   id: SuggestionAction;
   labelKey: string;
-  prompt: string;
+  promptKey: string;
 }> = [
   {
     id: "check",
     labelKey: "discuss.suggestionCheck",
-    prompt:
-      "帮我看看这篇笔记是否有不对的地方、关键遗漏或站不住的推理。请先指出问题，不要直接改正文。",
+    promptKey: "discuss.suggestionCheckPrompt",
   },
   {
     id: "propose",
     labelKey: "discuss.suggestionPropose",
-    prompt:
-      "请为这篇笔记生成一个可在 diff 中审阅的最小改写提案：在尽量保留原意的前提下，让结构更清楚、表达更准确，并删掉口语化或含混的表达。不要直接把整篇改写正文贴在聊天里，修改必须等我确认后才能应用。",
+    promptKey: "discuss.suggestionProposePrompt",
   },
 ];
 
@@ -376,8 +375,8 @@ export function DiscussPane({
                   className="max-w-full min-w-0 shrink justify-start overflow-hidden"
                   data-testid={`discuss-suggestion-${suggestion.id}`}
                   disabled={busy || !noteId}
-                  onClick={() => runSuggestion(suggestion.prompt)}
-                  title={suggestion.prompt}
+                  onClick={() => runSuggestion(t(suggestion.promptKey))}
+                  title={t(suggestion.promptKey)}
                 >
                   {suggestion.id === "check" ? (
                     <ClipboardCheck className="size-3 shrink-0" />
