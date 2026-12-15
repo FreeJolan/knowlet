@@ -11,6 +11,13 @@
     "updater:default",
     "process:allow-restart",
     "window-state:default",
-    "allow-desktop-set-digest-status"
+    "allow-desktop-set-digest-status",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://*" }
+      ]
+    }
   ]
 }
