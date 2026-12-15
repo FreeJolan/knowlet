@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   proposeNoteEdit,
@@ -37,20 +38,22 @@ import { useNoteChat } from "./useNoteChat";
 
 type SuggestionAction = "check" | "propose";
 
+// `prompt` is the exact text sent to the model (and echoed as the user's
+// message), so it is not localized; only the chip label is.
 const DISCUSS_SUGGESTIONS: Array<{
   id: SuggestionAction;
-  label: string;
+  labelKey: string;
   prompt: string;
 }> = [
   {
     id: "check",
-    label: "看看笔记是否有错漏",
+    labelKey: "discuss.suggestionCheck",
     prompt:
       "帮我看看这篇笔记是否有不对的地方、关键遗漏或站不住的推理。请先指出问题，不要直接改正文。",
   },
   {
     id: "propose",
-    label: "提出一版更清晰的改写",
+    labelKey: "discuss.suggestionPropose",
     prompt:
       "请为这篇笔记生成一个可在 diff 中审阅的最小改写提案：在尽量保留原意的前提下，让结构更清楚、表达更准确，并删掉口语化或含混的表达。不要直接把整篇改写正文贴在聊天里，修改必须等我确认后才能应用。",
   },
@@ -141,6 +144,7 @@ export function DiscussPane({
     clearProposal,
     clearApplied,
   } = useNoteChat(noteId);
+  const { t } = useTranslation();
   const [input, setInput] = useState("");
   const [composerHeight, setComposerHeight] = useState(COMPOSER_DEFAULT_HEIGHT);
   const [longFormOpen, setLongFormOpen] = useState(false);
@@ -191,19 +195,21 @@ export function DiscussPane({
     if (!noteId || !proposal || proposal.noteId !== noteId) return;
     if (proposal.changed) {
       onProposeEdit?.({ oldBody: proposal.oldBody, newBody: proposal.newBody });
-      setProposeMsg(proposal.summary || "已生成可审阅的修改提案。");
+      setProposeMsg(proposal.summary || t("discuss.proposalReady"));
     } else {
-      setProposeMsg(proposal.reason || proposal.summary || "无可应用改动");
+      setProposeMsg(
+        proposal.reason || proposal.summary || t("discuss.noApplicableChange"),
+      );
     }
     clearProposal(noteId);
-  }, [clearProposal, noteId, onProposeEdit, proposal]);
+  }, [clearProposal, noteId, onProposeEdit, proposal, t]);
 
   useEffect(() => {
     if (!noteId || !applied || applied.noteId !== noteId) return;
     onApplyEdit?.();
-    setProposeMsg(applied.summary || "已应用当前修改。");
+    setProposeMsg(applied.summary || t("discuss.editApplied"));
     clearApplied(noteId);
-  }, [applied, clearApplied, noteId, onApplyEdit]);
+  }, [applied, clearApplied, noteId, onApplyEdit, t]);
 
   const handleMessageScroll = () => {
     const el = scrollRef.current;
@@ -280,7 +286,7 @@ export function DiscussPane({
     if (!noteId || proposing) return;
     const text = finding.fix_instruction.trim() || finding.suggestion.trim();
     if (!text) {
-      setProposeMsg("这条报告没有可用的修正指令");
+      setProposeMsg(t("discuss.findingNoFix"));
       return;
     }
     setProposing(true);
@@ -290,11 +296,11 @@ export function DiscussPane({
       if (res.changed) {
         onProposeEdit?.({ oldBody: res.old_body, newBody: res.new_body });
       } else {
-        setProposeMsg(res.reason || "无可应用改动");
+        setProposeMsg(res.reason || t("discuss.noApplicableChange"));
       }
     } catch (e) {
-      const detail = (e as ApiError)?.detail ?? "出错了";
-      setProposeMsg(`提议失败：${detail}`);
+      const detail = (e as ApiError)?.detail ?? t("discuss.genericError");
+      setProposeMsg(t("discuss.proposeFailed", { detail }));
     } finally {
       setProposing(false);
     }
@@ -315,7 +321,7 @@ export function DiscussPane({
             className="text-[10px] font-mono uppercase tracking-widest"
             style={{ color: "var(--ink-mute)" }}
           >
-            对谈
+            {t("discuss.title")}
           </div>
           <div
             data-testid="discuss-anchor-title"
@@ -330,9 +336,9 @@ export function DiscussPane({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="重置对话"
+            aria-label={t("discuss.reset")}
             data-testid="discuss-reset"
-            title="重置当前笔记的对话"
+            title={t("discuss.resetHint")}
             disabled={!canReset}
             onClick={resetConversation}
           >
@@ -341,7 +347,7 @@ export function DiscussPane({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="关闭对谈"
+            aria-label={t("discuss.close")}
             data-testid="discuss-close"
             onClick={onClose}
           >
@@ -359,7 +365,7 @@ export function DiscussPane({
         {messages.length === 0 && !error && (
           <div data-testid="discuss-empty" className="space-y-3">
             <div className="text-sm" style={{ color: "var(--ink-mute)" }}>
-              就这篇笔记问点什么——它已经读过你写的内容。
+              {t("discuss.emptyHint")}
             </div>
             <div className="flex flex-wrap gap-2">
               {DISCUSS_SUGGESTIONS.map((suggestion) => (
@@ -378,7 +384,7 @@ export function DiscussPane({
                   ) : (
                     <Sparkles className="size-3 shrink-0" />
                   )}
-                  <span className="min-w-0 truncate">{suggestion.label}</span>
+                  <span className="min-w-0 truncate">{t(suggestion.labelKey)}</span>
                 </Button>
               ))}
             </div>
@@ -398,7 +404,7 @@ export function DiscussPane({
               color: "var(--danger, #c0392b)",
             }}
           >
-            对谈出错：{error}
+            {t("discuss.error", { detail: error })}
           </div>
         )}
         {checkReport && (
@@ -420,11 +426,11 @@ export function DiscussPane({
       >
         <button
           type="button"
-          aria-label="调整输入框高度"
+          aria-label={t("discuss.resizeComposer")}
           data-testid="discuss-composer-resize-handle"
           onPointerDown={handleComposerResizeStart}
           className="absolute left-2 right-2 top-0 flex h-3 -translate-y-1/2 cursor-ns-resize items-center justify-center rounded-sm text-muted-foreground hover:bg-accent/20"
-          title="拖拽调整输入框高度"
+          title={t("discuss.resizeComposerHint")}
         >
           <GripHorizontal className="size-4" />
         </button>
@@ -457,7 +463,7 @@ export function DiscussPane({
               submit();
             }
           })}
-          placeholder="聊聊这篇…（Enter 发送，Shift+Enter 换行）"
+          placeholder={t("discuss.placeholder")}
           className="min-h-0 w-full flex-1 resize-none rounded-md border bg-transparent py-1.5 pl-2 pr-9 text-sm outline-none"
           style={{ borderColor: "var(--line)", color: "var(--ink)" }}
         />
@@ -465,9 +471,9 @@ export function DiscussPane({
           type="button"
           variant="ghost"
           size="icon"
-          aria-label="打开长文本输入"
+          aria-label={t("discuss.openLongForm")}
           data-testid="discuss-longform-open"
-          title="打开长文本输入"
+          title={t("discuss.openLongForm")}
           className="absolute bottom-11 right-3 size-7"
           onClick={() => setLongFormOpen(true)}
         >
@@ -479,11 +485,11 @@ export function DiscussPane({
               size="sm"
               variant="ghost"
               data-testid="discuss-stop"
-              title="停止生成"
+              title={t("discuss.stopHint")}
               onClick={stop}
             >
               <Square className="mr-1 size-3" />
-              停止
+              {t("discuss.stop")}
             </Button>
           ) : (
             <Button
@@ -493,7 +499,7 @@ export function DiscussPane({
               onClick={submit}
             >
               <Send className="mr-1 size-3" />
-              发送
+              {t("discuss.send")}
             </Button>
           )}
         </div>
@@ -524,13 +530,13 @@ export function DiscussPane({
                 className="font-mono text-[10px] uppercase tracking-widest"
                 style={{ color: "var(--ink-mute)" }}
               >
-                长文本
+                {t("discuss.longFormTitle")}
               </div>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="关闭长文本输入"
+                aria-label={t("discuss.closeLongForm")}
                 onClick={closeLongForm}
               >
                 <X className="size-4" />
@@ -583,6 +589,7 @@ function CheckNoteReportView({
   onFix: (finding: CheckNoteFinding) => void;
   busy: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <div
       data-testid="check-note-report"
@@ -593,14 +600,14 @@ function CheckNoteReportView({
         className="mb-2 text-[10px] font-mono uppercase tracking-wide"
         style={{ color: "var(--ink-mute)" }}
       >
-        检查结果
+        {t("discuss.checkReport.title")}
       </div>
       <div className="mb-3" style={{ color: "var(--ink)" }}>
         {report.summary}
       </div>
       {report.findings.length === 0 ? (
         <div className="text-xs" style={{ color: "var(--ink-mute)" }}>
-          没有发现能定位到段落的明确错漏。
+          {t("discuss.checkReport.noFindings")}
         </div>
       ) : (
         <div className="space-y-3">
@@ -617,8 +624,8 @@ function CheckNoteReportView({
                 </div>
                 <span className="font-mono text-[10px] text-muted-foreground">
                   {finding.paragraph !== null
-                    ? `paragraph ${finding.paragraph}`
-                    : "paragraph ?"}
+                    ? t("discuss.checkReport.paragraph", { n: finding.paragraph })
+                    : t("discuss.checkReport.paragraphUnknown")}
                 </span>
               </div>
               {finding.quote && (
@@ -642,7 +649,7 @@ function CheckNoteReportView({
                   onClick={() => onFix(finding)}
                 >
                   <Pencil className="mr-1 size-3" />
-                  修正
+                  {t("discuss.checkReport.fix")}
                 </Button>
               </div>
             </div>

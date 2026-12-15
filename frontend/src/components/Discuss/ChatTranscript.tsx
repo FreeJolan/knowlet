@@ -1,5 +1,6 @@
 import { ChevronDown, CircleDashed } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ToolTrace } from "./ToolTrace";
@@ -89,6 +90,7 @@ function TracePanel({
   testPrefix: string;
   active: boolean;
 }) {
+  const { t } = useTranslation();
   const failed = tools.some((message) => message.tool?.status === "error");
   const calling = tools.some((message) => message.tool?.status === "calling");
   const shouldAutoOpen = active || calling || failed;
@@ -100,10 +102,10 @@ function TracePanel({
 
   const toolCount = tools.length;
   const summary = calling
-    ? `正在调用 ${toolCount} 个工具`
+    ? t("discuss.trace.calling", { count: toolCount })
     : failed
-      ? `过程有错误 · ${toolCount} 个工具`
-      : `已完成 ${toolCount} 个工具`;
+      ? t("discuss.trace.failed", { count: toolCount })
+      : t("discuss.trace.done", { count: toolCount });
 
   return (
     <details
@@ -123,7 +125,9 @@ function TracePanel({
       >
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open/trace:rotate-180" />
         <CircleDashed className="size-3.5 shrink-0" />
-        <span className="font-mono uppercase tracking-wide">过程</span>
+        <span className="font-mono uppercase tracking-wide">
+          {t("discuss.trace.label")}
+        </span>
         <span className="min-w-0 truncate">{summary}</span>
       </summary>
       <div data-testid={`${testPrefix}-trace-body`} className="space-y-2 px-2 pb-2">
@@ -141,13 +145,14 @@ export function ChatTranscript({
   messages,
   status,
   testPrefix,
-  generatingLabel = "正在生成",
+  generatingLabel,
 }: {
   messages: ChatMessage[];
   status: ChatStatus;
   testPrefix: string;
   generatingLabel?: string;
 }) {
+  const { t } = useTranslation();
   const items = useMemo(() => groupChatMessages(messages), [messages]);
 
   return (
@@ -198,7 +203,7 @@ export function ChatTranscript({
               {pendingAssistant ? (
                 <GeneratingIndicator
                   testPrefix={testPrefix}
-                  label={generatingLabel}
+                  label={generatingLabel ?? t("discuss.generating")}
                 />
               ) : hasAnswer ? (
                 <div data-testid={`${testPrefix}-answer`}>
