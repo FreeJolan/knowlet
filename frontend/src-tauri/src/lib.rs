@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod backend_port;
 pub mod recent_vaults;
+pub mod vault_language;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use backend::{
 };
 use backend_port::{load_preferred_port, save_preferred_port, should_persist_port};
 use recent_vaults::{forget_recent_vault, load_valid_recent_vaults, record_recent_vault};
+use vault_language::recent_vault_ui_language;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::webview::PageLoadEvent;
@@ -180,6 +182,14 @@ fn desktop_recent_vaults(app: tauri::AppHandle) -> Vec<RecentVaultSummary> {
         .iter()
         .map(|path| recent_vault_summary(path))
         .collect()
+}
+
+/// The launcher has no backend to ask for the UI language, so it takes the
+/// language of the vault the app would reopen. `None` = unknown, and the
+/// launcher uses the system language.
+#[tauri::command]
+fn desktop_ui_language(app: tauri::AppHandle) -> Option<String> {
+    recent_vault_ui_language(&recent_vaults_path(&app).ok()?)
 }
 
 #[tauri::command]
@@ -459,6 +469,7 @@ pub fn run() {
             desktop_set_digest_status,
             desktop_vault_switch_ready,
             desktop_recent_vaults,
+            desktop_ui_language,
             desktop_choose_vault_parent,
             desktop_pick_existing_vault,
             desktop_preview_new_vault,
@@ -1486,6 +1497,20 @@ mod tests {
         assert!(has_window(super::WINDOW_VAULT_LAUNCHER));
     }
 
+    #[test]
+    fn vault_launcher_can_install_updates_and_restart() {
+        // When a release's backend cannot start, the launcher is the only
+        // window left, so it must be able to install the fix. Its page is a
+        // local app page, which a capability covers unless it sets
+        // `local: false`.
+        for permission in ["updater:default", "process:allow-restart"] {
+            assert!(
+                permission_allowed(permission, super::WINDOW_VAULT_LAUNCHER, None),
+                "vault launcher is not granted {permission}"
+            );
+        }
+    }
+
     fn desktop_capabilities() -> Vec<serde_json::Value> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
         let mut capabilities = std::fs::read_dir(&dir)
@@ -1522,10 +1547,10 @@ mod tests {
         commands
     }
 
-    /// Whether some capability lets `window` call `command` from `origin`
-    /// (`None` = the app's own local pages, `Some(url)` = a remote pattern).
-    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
-        let permission = format!("allow-{}", command.replace('_', "-"));
+    /// Whether some capability grants `permission` to `window` for pages from
+    /// `origin` (`None` = the app's own local pages, `Some(url)` = a remote
+    /// pattern).
+    fn permission_allowed(permission: &str, window: &str, origin: Option<&str>) -> bool {
         desktop_capabilities().iter().any(|capability| {
             let origin_allowed = match origin {
                 None => capability["local"].as_bool().unwrap_or(true),
@@ -1533,8 +1558,14 @@ mod tests {
             };
             origin_allowed
                 && json_strings(&capability["windows"]).contains(&window)
-                && json_strings(&capability["permissions"]).contains(&permission.as_str())
+                && json_strings(&capability["permissions"]).contains(&permission)
         })
+    }
+
+    /// Whether some capability lets `window` call app command `command`.
+    fn command_allowed(command: &str, window: &str, origin: Option<&str>) -> bool {
+        let permission = format!("allow-{}", command.replace('_', "-"));
+        permission_allowed(&permission, window, origin)
     }
 
     #[test]

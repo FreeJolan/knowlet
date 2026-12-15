@@ -6,6 +6,7 @@ import {
   RotateCw,
   ShieldCheck,
 } from "lucide-react";
+import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -23,6 +24,9 @@ interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   updater: DesktopUpdater;
+  /** Focused again when the dialog closes. Radix only returns focus to a
+   *  Dialog.Trigger, and callers open this dialog from their own buttons. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 interface SettingsPanelProps {
@@ -91,6 +95,7 @@ export function DesktopUpdateDialog({
   open,
   onOpenChange,
   updater,
+  returnFocusRef,
 }: DialogProps) {
   const { t } = useTranslation();
   const canInstall = updater.phase === "available";
@@ -98,7 +103,16 @@ export function DesktopUpdateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" data-testid="desktop-update-dialog">
+      <DialogContent
+        className="sm:max-w-md"
+        data-testid="desktop-update-dialog"
+        onCloseAutoFocus={(event) => {
+          const target = returnFocusRef?.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {statusIcon(updater)}
