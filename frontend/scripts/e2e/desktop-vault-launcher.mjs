@@ -63,7 +63,10 @@ function installTauriMock({ recentVaults, configKey }) {
         send({ event: "Progress", data: { chunkLength: 400 } });
         await sleep(400);
         // Tauri rejects with the plugin's error string.
-        if (config().update === "fail") throw "signature verification failed";
+        if (config().update === "fail") {
+          // Real install errors carry long unbroken temp paths.
+          throw "signature verification failed for `/var/folders/p7/f_99nxmj7s16qrxbl0cbpz4r0000gn/T/tauri_updated_appeQcDg8/Knowlet.app.tar.gz`";
+        }
         send({ event: "Progress", data: { chunkLength: 600 } });
         send({ event: "Finished" });
         return null;
@@ -392,6 +395,22 @@ try {
     assert(
       (await error.textContent())?.includes("signature verification failed"),
       "dialog shows why the install failed",
+    );
+    const fit = await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="desktop-update-dialog"]');
+      const box = dialog.getBoundingClientRect();
+      const overflowing = [...dialog.querySelectorAll("*")]
+        .filter((el) => el.getBoundingClientRect().right > box.right + 1)
+        .map((el) => el.getAttribute("data-testid") ?? el.tagName);
+      return { overflowing, phase: dialog.textContent ?? "" };
+    });
+    assert(
+      fit.overflowing.length === 0,
+      `a long error stays inside the dialog — overflowing: ${JSON.stringify(fit.overflowing)}`,
+    );
+    assert(
+      !/Update check failed/.test(fit.phase) && /Update failed/.test(fit.phase),
+      `an install failure is not labelled as a failed check: ${fit.phase}`,
     );
     assert(
       (await calls(page, "plugin:process|restart")).length === 0,

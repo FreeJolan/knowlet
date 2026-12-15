@@ -101,7 +101,7 @@
       "downloading": "正在下载更新…",
       "installing": "正在安装更新…",
       "restarting": "正在重启 Knowlet…",
-      "error": "更新检查失败"
+      "error": "更新失败"
     },
     "versionLine": "当前 {{current}} → 可用 {{next}}",
     "checkedAt": "上次检查：{{time}}",

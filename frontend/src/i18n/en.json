@@ -101,7 +101,7 @@
       "downloading": "Downloading update…",
       "installing": "Installing update…",
       "restarting": "Restarting Knowlet…",
-      "error": "Update check failed"
+      "error": "Update failed"
     },
     "versionLine": "Current {{current}} → available {{next}}",
     "checkedAt": "Last checked: {{time}}",

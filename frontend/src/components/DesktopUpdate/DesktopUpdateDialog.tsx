@@ -167,7 +167,8 @@ export function DesktopUpdateDialog({
 
           {updater.error && (
             <div
-              className="rounded-lg border px-3 py-2 text-xs"
+              // Install errors carry long unbroken temp paths.
+              className="rounded-lg border px-3 py-2 text-xs [overflow-wrap:anywhere]"
               style={{
                 borderColor: "rgba(192,57,43,0.35)",
                 background: "rgba(192,57,43,0.08)",
