@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod backend_port;
 pub mod recent_vaults;
+pub mod vault_language;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
