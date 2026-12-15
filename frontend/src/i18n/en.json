@@ -393,7 +393,8 @@
     "creating": "Creating…",
     "saving": "Saving…",
     "running": "Running…",
-    "inheritedKind": "Creates"
+    "inheritedKind": "Creates",
+    "titleTemplatePlaceholder": "Weekly {{week}}"
   },
   "newDoc": {
     "title": "New document",

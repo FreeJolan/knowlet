@@ -79,14 +79,15 @@ export function injectPending(
  */
 const HIDDEN_TOP_LEVEL_FOLDERS = new Set(["_templates"]);
 
-export function toArborist(root: TreeFolder): TreeNodeData[] {
+/** `untitled` is the localized name shown for a note with an empty title. */
+export function toArborist(root: TreeFolder, untitled: string): TreeNodeData[] {
   return [
     ...root.folders
       .filter((f) => !HIDDEN_TOP_LEVEL_FOLDERS.has(f.name))
-      .map(folderToNode),
+      .map((f) => folderToNode(f, untitled)),
     ...root.notes.map((n) => ({
       id: `note:${n.id}`,
-      name: n.title || "(无标题)",
+      name: n.title || untitled,
       kind: "note" as const,
       folderPath: "",
       noteId: n.id,
@@ -95,7 +96,7 @@ export function toArborist(root: TreeFolder): TreeNodeData[] {
   ];
 }
 
-function folderToNode(folder: TreeFolder): TreeNodeData {
+function folderToNode(folder: TreeFolder, untitled: string): TreeNodeData {
   return {
     id: `folder:${folder.path}`,
     name: folder.name,
@@ -104,10 +105,10 @@ function folderToNode(folder: TreeFolder): TreeNodeData {
     noteId: "",
     updatedAt: "",
     children: [
-      ...folder.folders.map(folderToNode),
+      ...folder.folders.map((f) => folderToNode(f, untitled)),
       ...folder.notes.map((n) => ({
         id: `note:${n.id}`,
-        name: n.title || "(无标题)",
+        name: n.title || untitled,
         kind: "note" as const,
         folderPath: "",
         noteId: n.id,

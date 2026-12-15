@@ -372,7 +372,8 @@
     "creating": "创建中…",
     "saving": "保存中…",
     "running": "运行中…",
-    "inheritedKind": "创建类型"
+    "inheritedKind": "创建类型",
+    "titleTemplatePlaceholder": "周报 {{week}}"
   },
   "newDoc": {
     "title": "新建文档",

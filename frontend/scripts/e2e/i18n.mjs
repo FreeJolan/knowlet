@@ -2,7 +2,12 @@
 
 import { exitAfter, runTest, setupTestEnv } from "./_fixture.mjs";
 
-async function checkLanguage(language, expectedHeading, expectedMenuItem) {
+async function checkLanguage(
+  language,
+  expectedHeading,
+  expectedMenuItem,
+  expectedTemplatePlaceholder,
+) {
   const env = await setupTestEnv({
     notes: [{ title: "x" }],
     folders: ["lab"],
@@ -36,6 +41,24 @@ async function checkLanguage(language, expectedHeading, expectedMenuItem) {
       await page.keyboard.press("Escape");
     });
 
+    await runTest(
+      `quick-action title placeholder reads ${JSON.stringify(expectedTemplatePlaceholder)} for ${language}`,
+      async () => {
+        await page.locator('[data-testid="header-quick-actions-button"]').click();
+        await page.locator('[data-testid="quick-actions-new"]').click();
+        const input = page.locator('[data-testid="editor-title-template"]');
+        await input.waitFor({ state: "visible", timeout: 3000 });
+        // The {{week}} token must survive i18next interpolation verbatim.
+        const placeholder = await input.getAttribute("placeholder");
+        if (placeholder !== expectedTemplatePlaceholder) {
+          throw new Error(
+            `expected placeholder ${expectedTemplatePlaceholder}, got ${placeholder}`,
+          );
+        }
+        await page.keyboard.press("Escape");
+      },
+    );
+
     if (env.errors.length > 0) {
       console.log(`✗ no console errors (${language})`);
       for (const e of env.errors) console.log("  ", e.type, e.text);
@@ -46,6 +69,6 @@ async function checkLanguage(language, expectedHeading, expectedMenuItem) {
   }
 }
 
-await checkLanguage("en", "Vault", "Rename");
-await checkLanguage("zh", "笔记库", "重命名");
+await checkLanguage("en", "Vault", "Rename", "Weekly {{week}}");
+await checkLanguage("zh", "笔记库", "重命名", "周报 {{week}}");
 exitAfter();
