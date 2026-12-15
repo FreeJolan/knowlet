@@ -111,6 +111,97 @@
     "headerCheck": "Check for app updates",
     "headerAvailable": "A Knowlet update is ready to install"
   },
+  "desktopLauncher": {
+    "title": "Choose a Vault",
+    "subtitle": "Open an existing knowledge base, or create a new folder for one.",
+    "cancel": "Cancel",
+    "desktopOnly": {
+      "create": "Vault creation is available in the Knowlet desktop app.",
+      "open": "Vault opening is available in the Knowlet desktop app.",
+      "restore": "Drive restore is available in the Knowlet desktop app.",
+      "delete": "Vault deletion is available in the Knowlet desktop app."
+    },
+    "recent": {
+      "title": "Recent Vaults",
+      "refresh": "Refresh recent vaults",
+      "empty": "No recent vaults yet.",
+      "opening": "Opening...",
+      "remove": "Remove vault from this list",
+      "removeLabel": "Remove {{name}}"
+    },
+    "create": {
+      "title": "Create New Vault",
+      "defaultName": "My Knowlet",
+      "name": "Vault name",
+      "namePlaceholder": "Research Notes",
+      "location": "Location",
+      "locationPlaceholder": "/Users/you/Documents",
+      "choose": "Choose",
+      "useSuggested": "Use \"{{name}}\" instead",
+      "submit": "Create Vault",
+      "useEmptyFolder": "Use Empty Folder",
+      "creating": "Creating...",
+      "ready": "Vault name and location are ready."
+    },
+    "preview": {
+      "ready": "Create a new vault folder at {{target}}",
+      "existing_empty": "The folder {{target}} already exists and is empty. Knowlet can initialize it as a vault.",
+      "existing_non_empty": "The folder {{target}} already exists and contains files. Choose another name or import it later.",
+      "existing_vault": "The folder {{target}} is already a Knowlet vault. Open it instead."
+    },
+    "open": {
+      "title": "Open Existing Vault",
+      "hint": "Select a folder that already contains a Knowlet `.knowlet` directory.",
+      "choose": "Choose Folder",
+      "opening": "Opening..."
+    },
+    "drive": {
+      "title": "Restore from Drive",
+      "hint": "Connect the same Google Drive account to find Vaults already synced by another device.",
+      "connect": "Connect Drive",
+      "connecting": "Connecting...",
+      "connectedAs": "Connected as {{email}}",
+      "refresh": "Refresh remote Vaults",
+      "loading": "Looking for remote Vaults...",
+      "empty": "No remote Vaults found for this Drive account.",
+      "syncedItems_one": "{{count}} synced item",
+      "syncedItems_other": "{{count}} synced items",
+      "legacy": "Found from older sync files.",
+      "restore": "Restore",
+      "restoreLabel": "Restore {{name}}"
+    },
+    "delete": {
+      "title": "Remove Vault",
+      "body": "By default, Knowlet only forgets this vault on this device. Your local folder stays where it is.",
+      "alsoTrash": "Also move the local folder to Trash",
+      "alsoTrashHint": "Cloud sync data is kept. This only affects files on this Mac.",
+      "confirm": "Remove from List",
+      "confirmTrash": "Move to Trash",
+      "removing": "Removing..."
+    },
+    "restore": {
+      "title": "Restore {{name}}",
+      "body": "Knowlet will bind this local folder to the selected remote Vault identity before pulling its Drive data.",
+      "folderName": "Local folder name",
+      "location": "Location",
+      "chooseLocation": "Choose Location",
+      "submit": "Restore and Open",
+      "restoring": "Restoring..."
+    },
+    "switching": {
+      "selected": "Opening selected Vault",
+      "restoring": "Restoring {{name}}",
+      "hint": "Starting the local backend and checking the vault before switching."
+    },
+    "update": {
+      "available": "Update to {{version}}"
+    }
+  },
+  "vaultSwitch": {
+    "opening": "Opening {{name}}",
+    "openingUnnamed": "Opening Vault",
+    "hint": "Starting a fresh local backend before Knowlet switches windows."
+  },
   "drafts": {
     "title": "Drafts",
     "count": "{{count}} pending",

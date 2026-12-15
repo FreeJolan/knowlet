@@ -111,6 +111,96 @@
     "headerCheck": "检查应用更新",
     "headerAvailable": "发现可安装的 Knowlet 更新"
   },
+  "desktopLauncher": {
+    "title": "选择笔记库",
+    "subtitle": "打开已有的笔记库，或者新建一个文件夹作为笔记库。",
+    "cancel": "取消",
+    "desktopOnly": {
+      "create": "新建笔记库需要在 Knowlet 桌面版中进行。",
+      "open": "打开笔记库需要在 Knowlet 桌面版中进行。",
+      "restore": "从 Drive 恢复需要在 Knowlet 桌面版中进行。",
+      "delete": "移除笔记库需要在 Knowlet 桌面版中进行。"
+    },
+    "recent": {
+      "title": "最近打开",
+      "refresh": "刷新最近打开的笔记库",
+      "empty": "还没有最近打开的笔记库。",
+      "opening": "正在打开…",
+      "remove": "从列表中移除这个笔记库",
+      "removeLabel": "移除“{{name}}”"
+    },
+    "create": {
+      "title": "新建笔记库",
+      "defaultName": "我的 Knowlet",
+      "name": "名称",
+      "namePlaceholder": "研究笔记",
+      "location": "位置",
+      "locationPlaceholder": "/Users/you/Documents",
+      "choose": "选择",
+      "useSuggested": "改用“{{name}}”",
+      "submit": "新建笔记库",
+      "useEmptyFolder": "使用这个空文件夹",
+      "creating": "正在新建…",
+      "ready": "名称和位置已就绪。"
+    },
+    "preview": {
+      "ready": "将在 {{target}} 新建笔记库文件夹",
+      "existing_empty": "文件夹 {{target}} 已存在且为空，Knowlet 可以把它初始化为笔记库。",
+      "existing_non_empty": "文件夹 {{target}} 已存在且包含文件。请换个名称，或者以后再导入它。",
+      "existing_vault": "文件夹 {{target}} 已经是 Knowlet 笔记库，请直接打开它。"
+    },
+    "open": {
+      "title": "打开已有笔记库",
+      "hint": "选择一个已包含 Knowlet `.knowlet` 目录的文件夹。",
+      "choose": "选择文件夹",
+      "opening": "正在打开…"
+    },
+    "drive": {
+      "title": "从 Drive 恢复",
+      "hint": "连接同一个 Google Drive 账号，就能找到其他设备已同步的笔记库。",
+      "connect": "连接 Drive",
+      "connecting": "正在连接…",
+      "connectedAs": "已连接：{{email}}",
+      "refresh": "刷新云端笔记库",
+      "loading": "正在查找云端笔记库…",
+      "empty": "这个 Drive 账号下没有找到云端笔记库。",
+      "syncedItems_other": "已同步 {{count}} 项",
+      "legacy": "来自旧版同步文件。",
+      "restore": "恢复",
+      "restoreLabel": "恢复“{{name}}”"
+    },
+    "delete": {
+      "title": "移除笔记库",
+      "body": "默认只会让 Knowlet 在这台设备上忘记这个笔记库，本地文件夹保持原样。",
+      "alsoTrash": "同时把本地文件夹移到废纸篓",
+      "alsoTrashHint": "云端同步数据会保留，只影响这台 Mac 上的文件。",
+      "confirm": "从列表中移除",
+      "confirmTrash": "移到废纸篓",
+      "removing": "正在移除…"
+    },
+    "restore": {
+      "title": "恢复“{{name}}”",
+      "body": "Knowlet 会先把这个本地文件夹绑定到所选的云端笔记库，再拉取它在 Drive 上的数据。",
+      "folderName": "本地文件夹名称",
+      "location": "位置",
+      "chooseLocation": "选择位置",
+      "submit": "恢复并打开",
+      "restoring": "正在恢复…"
+    },
+    "switching": {
+      "selected": "正在打开所选笔记库",
+      "restoring": "正在恢复“{{name}}”",
+      "hint": "正在启动本地后端并检查笔记库，完成后就会切换。"
+    },
+    "update": {
+      "available": "更新到 {{version}}"
+    }
+  },
+  "vaultSwitch": {
+    "opening": "正在打开“{{name}}”",
+    "openingUnnamed": "正在打开笔记库",
+    "hint": "正在启动新的本地后端，随后切换窗口。"
+  },
   "drafts": {
     "title": "草稿 / Drafts",
     "count": "{{count}} 条待审",

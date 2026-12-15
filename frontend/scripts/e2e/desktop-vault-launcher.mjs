@@ -465,7 +465,7 @@ try {
       (await dialog.textContent())?.includes("只会让 Knowlet 在这台设备上忘记这个笔记库"),
       "delete dialog is localized",
     );
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByText("取消", { exact: true }).click();
     await dialog.waitFor({ state: "hidden", timeout: 2000 });
   });
 

@@ -1425,15 +1425,14 @@ export function AppShell() {
         }}
       />
       {vaultSwitching && (
-        <VaultSwitchBlockingOverlay
-          vaultName={vaultSwitching.vault_name ?? "Vault"}
-        />
+        <VaultSwitchBlockingOverlay vaultName={vaultSwitching.vault_name} />
       )}
     </>
   );
 }
 
-function VaultSwitchBlockingOverlay({ vaultName }: { vaultName: string }) {
+function VaultSwitchBlockingOverlay({ vaultName }: { vaultName?: string }) {
+  const { t } = useTranslation();
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-black/20 px-4 backdrop-blur-[2px]"
@@ -1457,10 +1456,12 @@ function VaultSwitchBlockingOverlay({ vaultName }: { vaultName: string }) {
           <Loader2 className="size-6 animate-spin text-[var(--accent-2)]" />
         </div>
         <div>
-          <div className="text-base font-semibold">Opening {vaultName}</div>
-          <div className="mt-1 text-sm text-[var(--ink-soft)]">
-            Starting a fresh local backend before Knowlet switches windows.
+          <div className="text-base font-semibold">
+            {vaultName
+              ? t("vaultSwitch.opening", { name: vaultName })
+              : t("vaultSwitch.openingUnnamed")}
           </div>
+          <div className="mt-1 text-sm text-[var(--ink-soft)]">{t("vaultSwitch.hint")}</div>
         </div>
       </div>
     </div>
