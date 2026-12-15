@@ -1,4 +1,7 @@
 import { AlertCircle, CheckCircle2, Wrench } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import i18n from "@/i18n";
 
 import type { ChatToolTrace } from "./useNoteChat";
 
@@ -11,50 +14,56 @@ function shortJson(value: unknown): string {
   }
 }
 
+/** Runs when a tool result arrives (outside React), so it reads the shared
+ *  i18n instance; the summary is stored on the trace as plain text. */
 export function summarizeToolPayload(name: string, payload: unknown): string {
   if (!payload || typeof payload !== "object") return "";
+  const t = i18n.t.bind(i18n);
   const obj = payload as Record<string, unknown>;
   if (typeof obj.error === "string") return obj.error;
   if (obj.kind === "note_edit_proposal") {
     if (obj.changed === false) {
       return typeof obj.reason === "string" && obj.reason
         ? obj.reason
-        : "没有可应用改动";
+        : t("discuss.trace.noChange");
     }
     return typeof obj.summary === "string" && obj.summary
       ? obj.summary
-      : "已生成可审阅的修改提案";
+      : t("discuss.trace.proposalReady");
   }
   if (obj.kind === "note_edit_applied") {
     return typeof obj.summary === "string" && obj.summary
       ? obj.summary
-      : "已应用当前修改";
+      : t("discuss.trace.editApplied");
   }
   if (obj.kind === "note_edit_apply_rejected") {
     return typeof obj.error === "string" && obj.error
       ? obj.error
-      : "无法应用当前修改";
+      : t("discuss.trace.applyRejected");
   }
   if (obj.kind === "draft_edit_proposal") {
     if (obj.changed === false) {
       return typeof obj.reason === "string" && obj.reason
         ? obj.reason
-        : "没有可应用到草稿的改动";
+        : t("discuss.trace.draftNoChange");
     }
     return typeof obj.summary === "string" && obj.summary
       ? obj.summary
-      : "已生成可审阅的草稿 diff";
+      : t("discuss.trace.draftDiffReady");
   }
-  if (obj.kind === "draft_diff_accepted") return "已接受草稿 diff";
-  if (obj.kind === "draft_diff_rejected") return "已撤回草稿 diff";
-  if (obj.kind === "note_draft_committed") return "已落库为正式笔记";
+  if (obj.kind === "draft_diff_accepted") return t("discuss.trace.draftDiffAccepted");
+  if (obj.kind === "draft_diff_rejected") return t("discuss.trace.draftDiffRejected");
+  if (obj.kind === "note_draft_committed") return t("discuss.trace.draftCommitted");
   if (Array.isArray(obj.findings) && typeof obj.summary === "string") {
-    return `${obj.findings.length} 个发现 · ${obj.summary}`;
+    return t("discuss.trace.findings", {
+      count: obj.findings.length,
+      summary: obj.summary,
+    });
   }
   if (Array.isArray(obj.results)) {
     const first = obj.results[0] as Record<string, unknown> | undefined;
     const title = typeof first?.title === "string" ? ` · ${first.title}` : "";
-    return `${obj.results.length} result(s)${title}`;
+    return `${t("discuss.trace.results", { count: obj.results.length })}${title}`;
   }
   if (typeof obj.title === "string") return obj.title;
   if (typeof obj.content === "string") return obj.content.slice(0, 180);
@@ -63,6 +72,7 @@ export function summarizeToolPayload(name: string, payload: unknown): string {
 }
 
 export function ToolTrace({ trace }: { trace: ChatToolTrace }) {
+  const { t } = useTranslation();
   const failed = trace.status === "error";
   const done = trace.status === "done";
   return (
@@ -84,7 +94,11 @@ export function ToolTrace({ trace }: { trace: ChatToolTrace }) {
           <Wrench className="size-3.5" />
         )}
         <span className="font-mono uppercase tracking-wide">
-          {trace.status === "calling" ? "调用工具" : failed ? "工具失败" : "工具完成"}
+          {trace.status === "calling"
+            ? t("discuss.trace.statusCalling")
+            : failed
+              ? t("discuss.trace.statusFailed")
+              : t("discuss.trace.statusDone")}
         </span>
         <span className="font-mono" style={{ color: "var(--ink)" }}>
           {trace.name}

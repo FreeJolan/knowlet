@@ -540,7 +540,7 @@ function QuickActionEditor({ mode, initial, onClose }: EditorProps) {
             <input
               type="text"
               value={titleTemplate}
-              placeholder="周报 {{week}}"
+              placeholder={t("quickActions.titleTemplatePlaceholder")}
               disabled={isPending}
               onChange={(e) => setTitleTemplate(e.target.value)}
               data-testid="editor-title-template"

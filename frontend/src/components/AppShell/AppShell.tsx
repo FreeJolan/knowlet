@@ -906,14 +906,14 @@ export function AppShell() {
         setApplyEditError({
           proposal,
           message: stale
-            ? "笔记在生成提案后已被修改，未应用。请拒绝后重新生成提案。"
-            : `应用失败，笔记未改动：${detail}`,
+            ? t("discuss.diff.applyStale")
+            : t("discuss.diff.applyFailed", { detail }),
         });
       } finally {
         setSavingEdit(false);
       }
     },
-    [proposedEdit, qc],
+    [proposedEdit, qc, t],
   );
 
   const noteEditAppliedByAi = useCallback(() => {
@@ -1029,8 +1029,8 @@ export function AppShell() {
             <Button
               variant="ghost"
               size="icon"
-              aria-label="今日反思"
-              title="今日反思（今日笔记 + 对谈）"
+              aria-label={t("app.reflectToday")}
+              title={t("app.reflectTodayHint")}
               onClick={() => void openReflectToday()}
               data-testid="header-reflect-button"
             >
@@ -1059,8 +1059,8 @@ export function AppShell() {
             <Button
               variant="ghost"
               size="icon"
-              aria-label="对谈"
-              title="对谈这篇笔记 (⌘J)"
+              aria-label={t("app.discuss")}
+              title={t("app.discussHint") + " (⌘J)"}
               onClick={() => setDiscussOpen((v) => !v)}
               disabled={!selectedNoteId}
               data-testid="header-discuss-button"

@@ -615,7 +615,7 @@ try {
     const tracePanel = page.locator('[data-testid="discuss-trace-panel"]').first();
     await tracePanel.waitFor({ state: "visible", timeout: 3000 });
     assert(
-      (await tracePanel.innerText()).includes("已完成 1 个工具"),
+      (await tracePanel.innerText()).includes("Used 1 tool"),
       "completed tool trace should summarize the hidden process",
     );
     await page.locator('[data-testid="discuss-trace-toggle"]').first().click();
@@ -673,7 +673,7 @@ try {
       "calibration should be rendered as a tool trace",
     );
     assert(
-      (await trace.innerText()).includes("1 个发现"),
+      (await trace.innerText()).includes("1 finding"),
       "calibration trace should summarize findings instead of raw JSON",
     );
     await page
@@ -716,11 +716,11 @@ try {
       .waitFor({ state: "visible", timeout: 3000 });
     await page
       .locator('[data-testid="diff-label-original"]')
-      .filter({ hasText: "当前正文" })
+      .filter({ hasText: "Current note" })
       .waitFor({ state: "visible", timeout: 3000 });
     await page
       .locator('[data-testid="diff-label-proposal"]')
-      .filter({ hasText: "AI 提案" })
+      .filter({ hasText: "AI proposal" })
       .waitFor({ state: "visible", timeout: 3000 });
     await page
       .locator('[data-testid="diff-editor"]')
@@ -868,7 +868,7 @@ try {
     await indicator.waitFor({ state: "visible", timeout: 1000 });
     const label = await indicator.innerText();
     assert(
-      label.includes("正在生成"),
+      label.includes("Generating"),
       `generation indicator should explain the in-flight state, got "${label}"`,
     );
     await page

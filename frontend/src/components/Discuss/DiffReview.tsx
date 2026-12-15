@@ -19,8 +19,10 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Check, X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import i18n from "@/i18n";
 
 const reviewTheme = EditorView.theme({
   "&": {
@@ -51,11 +53,15 @@ const reviewTheme = EditorView.theme({
   },
 });
 
+// MergeView calls this while it renders chunks, outside React — read the
+// current language from the shared instance so the view never has to be
+// rebuilt (and lose the user's edits) when the language changes.
 function renderRevertControl(): HTMLElement {
+  const label = i18n.t("discuss.diff.revertBlock");
   const button = document.createElement("button");
   button.type = "button";
-  button.setAttribute("aria-label", "用左侧原文还原右侧这一块");
-  button.title = "用左侧原文还原右侧这一块";
+  button.setAttribute("aria-label", label);
+  button.title = label;
   button.textContent = "→";
   return button;
 }
@@ -73,6 +79,7 @@ export function DiffReview({
   onAccept: (finalBody: string) => void;
   onReject: () => void;
 }) {
+  const { t } = useTranslation();
   const hostRef = useRef<HTMLDivElement>(null);
   const mergeRef = useRef<MergeView | null>(null);
 
@@ -127,7 +134,7 @@ export function DiffReview({
         style={{ borderColor: "var(--line)", background: "var(--panel)" }}
       >
         <div className="text-sm" style={{ color: "var(--ink)" }}>
-          AI 建议的改动 · 双栏审阅，确认后应用
+          {t("discuss.diff.heading")}
         </div>
         <div className="flex gap-2">
           <Button
@@ -138,7 +145,7 @@ export function DiffReview({
             disabled={saving}
           >
             <X className="mr-1 size-3" />
-            放弃
+            {t("discuss.diff.reject")}
           </Button>
           <Button
             size="sm"
@@ -147,7 +154,7 @@ export function DiffReview({
             disabled={saving}
           >
             <Check className="mr-1 size-3" />
-            {saving ? "应用中…" : "应用"}
+            {saving ? t("discuss.diff.applying") : t("discuss.diff.apply")}
           </Button>
         </div>
       </div>
@@ -164,10 +171,10 @@ export function DiffReview({
           className="border-r px-3 py-2"
           style={{ borderColor: "var(--line)" }}
         >
-          当前正文
+          {t("discuss.diff.original")}
         </div>
         <div data-testid="diff-label-proposal" className="px-3 py-2">
-          AI 提案
+          {t("discuss.diff.proposal")}
         </div>
       </div>
       <div

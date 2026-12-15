@@ -12,7 +12,11 @@
     "quickActions": "Quick actions",
     "digest": "Digest",
     "externalLinkInvalid": "Only valid http:// or https:// links can be opened.",
-    "externalLinkOpenFailed": "Couldn't open this link in your browser. Try again."
+    "externalLinkOpenFailed": "Couldn't open this link in your browser. Try again.",
+    "reflectToday": "Today's reflection",
+    "reflectTodayHint": "Today's reflection (today's note + discussion)",
+    "discuss": "Discuss",
+    "discussHint": "Discuss this note"
   },
   "search": {
     "placeholder": "Search across all notes…",
@@ -391,7 +395,8 @@
     "creating": "Creating…",
     "saving": "Saving…",
     "running": "Running…",
-    "inheritedKind": "Creates"
+    "inheritedKind": "Creates",
+    "titleTemplatePlaceholder": "Weekly {{week}}"
   },
   "newDoc": {
     "title": "New document",
@@ -885,5 +890,77 @@
     "pushToMerged": "Push to merged",
     "pushMineLabel": "→",
     "pushTheirsLabel": "←"
+  },
+  "discuss": {
+    "title": "Discuss",
+    "reset": "Reset conversation",
+    "resetHint": "Reset this note's conversation",
+    "close": "Close discussion",
+    "emptyHint": "Ask anything about this note — it has already read what you wrote.",
+    "suggestionCheck": "Check the note for errors and gaps",
+    "suggestionPropose": "Propose a clearer rewrite",
+    "error": "Discussion error: {{detail}}",
+    "requestFailed": "request failed",
+    "streamError": "stream error",
+    "networkError": "network error",
+    "resizeComposer": "Resize the input box",
+    "resizeComposerHint": "Drag to resize the input box",
+    "placeholder": "Talk about this note… (Enter to send, Shift+Enter for a new line)",
+    "openLongForm": "Open long-form input",
+    "longFormTitle": "Long text",
+    "closeLongForm": "Close long-form input",
+    "send": "Send",
+    "stop": "Stop",
+    "stopHint": "Stop generating",
+    "generating": "Generating",
+    "proposalReady": "A reviewable edit proposal is ready.",
+    "noApplicableChange": "No changes to apply",
+    "editApplied": "Applied the current edit.",
+    "findingNoFix": "This finding has no usable fix instruction",
+    "proposeFailed": "Proposal failed: {{detail}}",
+    "genericError": "Something went wrong",
+    "checkReport": {
+      "title": "Check results",
+      "noFindings": "No clear errors or gaps that map to a specific paragraph.",
+      "paragraph": "paragraph {{n}}",
+      "paragraphUnknown": "paragraph ?",
+      "fix": "Fix"
+    },
+    "trace": {
+      "label": "Steps",
+      "calling_one": "Calling {{count}} tool",
+      "calling_other": "Calling {{count}} tools",
+      "failed_one": "Finished with errors · {{count}} tool",
+      "failed_other": "Finished with errors · {{count}} tools",
+      "done_one": "Used {{count}} tool",
+      "done_other": "Used {{count}} tools",
+      "statusCalling": "Calling tool",
+      "statusFailed": "Tool failed",
+      "statusDone": "Tool done",
+      "noChange": "No changes to apply",
+      "proposalReady": "Reviewable edit proposal ready",
+      "editApplied": "Applied the current edit",
+      "applyRejected": "Couldn't apply the current edit",
+      "draftNoChange": "No changes to apply to the draft",
+      "draftDiffReady": "Reviewable draft diff ready",
+      "draftDiffAccepted": "Draft diff accepted",
+      "draftDiffRejected": "Draft diff withdrawn",
+      "draftCommitted": "Saved as a note",
+      "findings_one": "{{count}} finding · {{summary}}",
+      "findings_other": "{{count}} findings · {{summary}}",
+      "results_one": "{{count}} result",
+      "results_other": "{{count}} results"
+    },
+    "diff": {
+      "heading": "Suggested AI edit · review side by side, then apply",
+      "reject": "Discard",
+      "apply": "Apply",
+      "applying": "Applying…",
+      "original": "Current note",
+      "proposal": "AI proposal",
+      "revertBlock": "Restore this block from the original on the left",
+      "applyStale": "The note changed after this proposal was made, so nothing was applied. Discard it and ask for a new proposal.",
+      "applyFailed": "Couldn't apply; the note is unchanged: {{detail}}"
+    }
   }
 }
