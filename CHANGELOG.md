@@ -22,12 +22,16 @@ Desktop
   whose backend fails to start can still be updated from inside the app.
 - The vault launcher and the vault-switching screen follow the app language
   (English or Chinese).
+- Long error messages stay inside the update dialog, and a failed install
+  reads "Update failed" rather than "Update check failed".
 
 Editor and app
 
 - The Discuss pane, its edit review and its tool steps follow the app
   language instead of always showing Chinese, and the two suggestion chips
   send their prompt in that language.
+- In a narrow editor column, a note's title is no longer squeezed to a few
+  letters per line; the toolbar next to it moves below instead.
 - A new template is already in the Templates tree when its dialog closes.
 - Opening a Digest card's source link from the keyboard no longer also
   selects the card, and a source toggle shows its new state right away.
