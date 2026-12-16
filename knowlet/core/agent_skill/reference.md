@@ -13,15 +13,18 @@ stderr: `{"error": {"code": "...", "message": "...", "hint": "..."}}`
 | `ambiguous_id` | id prefix matches several; see `candidates` | 2 |
 | `invalid_input` | bad argument (empty title, folder outside the vault, …) | 1 |
 | `conflict` | `--base-updated-at` no longer matches; re-read and retry | 1 |
+| `corrupted_frontmatter` | the note's properties can't be read; ask the user to repair it in the app | 1 |
 | `confirmation_required` | destructive command without `--yes` | 1 |
+| `config_error` / `index_mismatch` | the vault needs the user's attention; show them `hint` | 2 |
+| `internal` | a knowlet bug; tell the user | 1 |
 
 ## Vault
 
-- `knowlet vault current` → `{path, name, source}`; `source` is `env` (`KNOWLET_VAULT`), `cwd` (run inside a vault) or `desktop` (last vault opened in the app).
+- `knowlet vault current` → `{path, name, source}`; `source` is `env` (`KNOWLET_VAULT`), `cwd` (run inside a vault) or `desktop` (last vault opened in the app; only through the `knowlet` command the app installs).
 
 ## Notes
 
-Note object: `{id, title, folder, path, tags, aliases, kind, status, source, created_at, updated_at, origin, body}`. `kind` is `knowledge` (the user's own understanding) or `reference` (material kept for lookup). `origin` is `null` or `{kind: "ai-drafted" | "ai-revised", agent}`.
+Note object: `{id, title, folder, path, tags, aliases, kind, status, source, created_at, updated_at, origin, frontmatter_status, body}`. `kind` is `knowledge` (the user's own understanding) or `reference` (material kept for lookup). `origin` is `null` or `{kind: "ai-drafted" | "ai-revised", agent}`.
 
 Note summary (lists): `{id, title, folder, tags, created_at, updated_at}`.
 
@@ -29,7 +32,7 @@ Note summary (lists): `{id, title, folder, tags, created_at, updated_at}`.
 - `knowlet ls [--recent] [-n 20 | --all] [--folder <path>]` → `[summary]`. `--folder ''` = top level only; a folder lists only notes directly in it.
 - `knowlet notes show <id>` → note.
 - `knowlet notes new --title T [--body TEXT | --body-file F|-] [--folder F] [--tag X]… [--kind knowledge|reference] [--template ID] [--source URL] [--agent NAME]` → note. The folder is created if missing.
-- `knowlet notes update <id> [--title T] [--body TEXT | --body-file F|- | --append TEXT | --append-file F|-] [--tag X]… [--add-tag X]… [--remove-tag X]… [--base-updated-at TS] [--agent NAME]` → note. `--tag` replaces all tags.
+- `knowlet notes update <id> [--title T] [--body TEXT | --body-file F|- | --append TEXT | --append-file F|-] [--tag X]… [--add-tag X]… [--remove-tag X]… [--base-updated-at TS] [--allow-empty] [--agent NAME]` → note. `--tag` replaces all tags. An empty new body is refused unless `--allow-empty`.
 - `knowlet notes folders` → `[{path, note_count}]` (`note_count` = notes directly inside).
 - `knowlet notes backlinks <id>` → `[{source_id, source_title, line, sentence}]`.
 - `knowlet notes mv <id> <folder>` (`.` = top level) → `{id, folder, path}`.
@@ -63,4 +66,4 @@ Card object: `{id, type, front, back, tags, due}`.
 ## User profile
 
 - `knowlet user show` → `{exists, path, name, body, created_at, updated_at}`. The user's own description of themselves; read it to tailor answers.
-- `knowlet user set --body-file -` → same. Only when the user asks you to change it.
+- `knowlet user set --body-file -` → same; the previous version is backed up. Only when the user asks you to change it.

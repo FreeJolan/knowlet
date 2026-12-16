@@ -3,11 +3,16 @@
  *
  * External agents write through the `knowlet` CLI in another process,
  * so nothing in this app hears about it. The backend exposes a cheap
- * revision token (newest audit-log event + drafts folder mtime); this
- * hook polls it while the window is visible, and right away when the
- * window regains focus, and invalidates vault-derived queries when it
- * moves. An open note reloads through NoteView's existing
- * external-change handling (unsaved input is kept, never overwritten).
+ * revision token that moves only when ANOTHER process changes notes or
+ * folders (or when drafts change) — this window's own autosaves don't
+ * move it, so typing never triggers a refetch. This hook polls it while
+ * the window is visible, and right away when the window regains focus,
+ * and invalidates vault-derived queries when it moves. An open note
+ * reloads through NoteView's existing external-change handling (unsaved
+ * input is kept, never overwritten).
+ *
+ * The last poll outcome is mirrored on <html data-vault-revision=…> so
+ * e2e runs can tell "not polling" from "nothing changed".
  */
 
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -53,14 +58,12 @@ export function useVaultRevisionWatcher(
       try {
         const { revision } = await getVaultRevision();
         if (stopped) return;
-        // While this window's own writes are in flight, a refetch would
-        // race their optimistic updates; their onSettled refreshes what
-        // they touched, and anything else is picked up next tick.
-        if (qc.isMutating() > 0) return;
         if (last !== null && revision !== last) invalidateVaultQueries(qc);
         last = revision;
+        document.documentElement.dataset.vaultRevision = revision;
       } catch {
         // Backend restarting / vault switching: try again next tick.
+        document.documentElement.dataset.vaultRevision = "error";
       } finally {
         inFlight = false;
       }

@@ -65,6 +65,11 @@ class TemplateNotFoundError(NoteOpError, LookupError):
     pass
 
 
+class CorruptedNoteError(NoteOpError):
+    """The note's frontmatter can't be parsed; rewriting it would replace
+    its title, tags and other properties with defaults."""
+
+
 # ------------------------------------------------------------------ provenance
 
 
@@ -126,12 +131,14 @@ def resolve_note_meta(index: Index, needle: str) -> dict[str, Any]:
     return resolved
 
 
-def load_note(vault: Vault, index: Index, note_id: str) -> Note:
-    """Read the note the index knows as ``note_id``.
+def locate_note_file(vault: Vault, index: Index, note_id: str) -> Path:
+    """The file of the note the index knows as ``note_id``, inside this vault.
 
-    The returned note carries ``note_id`` even when its frontmatter is
-    unreadable (a corrupted note gets a fresh synthesized id on every
-    parse; the index id is the stable handle)."""
+    When the indexed path is stale — the file was moved in Finder, or the
+    vault was copied / moved so the index holds absolute paths of the old
+    location — the note is found by id inside this vault and the index row
+    repaired, so callers need not know to reindex. A path outside the
+    vault is never followed."""
     meta = index.get_note_meta(note_id)
     if meta is None:
         raise NoteNotFoundError(f"note not found: {note_id}")
@@ -139,16 +146,22 @@ def load_note(vault: Vault, index: Index, note_id: str) -> Note:
     try:
         path = vault.resolve_note_path_from_index(meta["path"])
     except ValueError:
-        # An absolute path outside this vault: the index came from a copy
-        # or the vault was moved. Never follow it.
         path = None
     if path is None or not path.is_file():
-        # Moved in Finder / vault relocated: find it by id inside this
-        # vault and repair the row, so callers need not know to reindex.
         path = vault.find_note_path_by_id(note_id)
         if path is None:
             raise NoteGoneError(f"note file missing on disk: {meta.get('path')}")
         index.update_note_path(note_id, str(path))
+    return path
+
+
+def load_note(vault: Vault, index: Index, note_id: str) -> Note:
+    """Read the note the index knows as ``note_id``.
+
+    The returned note carries ``note_id`` even when its frontmatter is
+    unreadable (a corrupted note gets a fresh synthesized id on every
+    parse; the index id is the stable handle)."""
+    path = locate_note_file(vault, index, note_id)
     try:
         note = vault.read_note(path)
     except FileNotFoundError as exc:
@@ -258,6 +271,7 @@ def update_note(
     remove_tags: Iterable[str] = (),
     aliases: Sequence[str] | None = None,
     base_updated_at: str | None = None,
+    refuse_corrupted: bool = False,
 ) -> Note:
     """Edit a note in place, re-index it and return it.
 
@@ -266,10 +280,19 @@ def update_note(
     ``aliases``: ``None`` leaves them alone, a list replaces them.
     ``base_updated_at``: when given and the note has changed since, the
     edit is refused with :class:`NoteConflictError` and nothing is written.
+    ``refuse_corrupted`` (always on for agents): a note whose frontmatter
+    can't be parsed is refused with :class:`CorruptedNoteError` instead of
+    being rewritten with default properties. The app shows a repair notice
+    before the user edits such a note; callers without one must refuse.
     """
     if body is not None and append is not None:
         raise InvalidNoteInputError("pass either a new body or text to append, not both")
     note = load_note(vault, index, note_id)
+    if note.frontmatter_status == "corrupted" and (refuse_corrupted or vault.agent):
+        raise CorruptedNoteError(
+            f"note {note_id} has unreadable properties (frontmatter): "
+            f"{note.frontmatter_corruption or 'parse error'}"
+        )
     if base_updated_at is not None and base_updated_at != note.updated_at:
         raise NoteConflictError(
             "note changed on disk since it was loaded "

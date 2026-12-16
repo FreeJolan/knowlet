@@ -58,21 +58,31 @@ def user_set(
         str | None,
         typer.Option("--body-file", help="Read the profile from a file ('-' = stdin)."),
     ] = None,
+    allow_empty: Annotated[
+        bool, typer.Option("--allow-empty", help="Allow clearing the profile.")
+    ] = False,
     as_json: JsonOpt = False,
 ) -> None:
-    """Replace the profile text without opening an editor."""
+    """Replace the profile text without opening an editor. The previous
+    version is backed up first."""
     from knowlet.core.user_profile import read_profile, write_profile
 
     set_json_mode(as_json)
     text = read_text_arg(body, body_file, what="body")
     if text is None:
         fail("invalid_input", "pass --body or --body-file")
+    if not text.strip() and not allow_empty:
+        fail(
+            "invalid_input",
+            "the new profile is empty; nothing was changed",
+            hint="pass --allow-empty to clear it on purpose",
+        )
     vault = resolve_vault_or_die()
     existing = read_profile(vault.profile_path)
     profile = UserProfile(body=text, name=existing.name if existing else None)
     if existing is not None:
         profile.created_at = existing.created_at
-    write_profile(vault.profile_path, profile)
+    write_profile(vault.profile_path, profile, backups=vault.backups)
     if as_json:
         emit(_profile_json(profile, str(vault.profile_path)))
     else:

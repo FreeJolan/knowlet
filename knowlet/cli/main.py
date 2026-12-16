@@ -51,7 +51,7 @@ from knowlet.cli._common import (
     resolve_vault_or_die,
 )
 from knowlet.cli._doctor import print_doctor, run_doctor_checks
-from knowlet.cli._output import JsonOpt, emit, fail, set_json_mode
+from knowlet.cli._output import JsonOpt, emit, fail, json_mode, set_json_mode
 from knowlet.cli._serialize import hit_json, note_row_json
 from knowlet.cli.chat_repl import run_chat
 from knowlet.config import (
@@ -93,8 +93,29 @@ class _KnowletGroup(TyperGroup):
         try:
             return super().invoke(ctx)
         except _USER_FACING_ERRORS as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
+            code = (
+                "index_mismatch"
+                if isinstance(exc, IndexDimensionMismatchError)
+                else ("ambiguous_id")
+            )
+            hint = (
+                "run `knowlet reindex --rebuild`"
+                if isinstance(exc, IndexDimensionMismatchError)
+                else None
+            )
+            fail(code, str(exc), hint=hint, exit_code=2)
+        except (click.exceptions.Exit, click.exceptions.Abort, click.ClickException):
+            raise
+        except Exception as exc:
+            # ADR-0030 §2: in --json mode even a crash is a JSON error, so
+            # an agent reading stderr gets something it can parse.
+            if not json_mode():
+                raise
+            fail(
+                "internal",
+                f"{type(exc).__name__}: {exc}",
+                hint="this is a knowlet bug; nothing was reported",
+            )
 
 
 app = typer.Typer(

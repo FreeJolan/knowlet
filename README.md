@@ -52,7 +52,7 @@ knowlet web               # 浏览器界面 — http://127.0.0.1:8765
 几点约定:
 
 - Agent 只在你明确要求时才写入;它写的笔记会显示「由 Claude Code 写入」,你改过一次后标记消失。每次覆盖前都有备份。
-- 命令不在 vault 目录里运行时,会用桌面版最近打开的那个 vault;`knowlet vault current` 可以确认是哪个。
+- 从 App 安装的 `knowlet` 命令会用 App 最近打开的那个 vault;`knowlet vault current` 可以确认是哪个。源码安装的 CLI 不会自动找 App 的 vault,需要在 vault 目录里运行或设置 `KNOWLET_VAULT`。
 - 所有数据层命令都支持 `--json`,完整说明见 `knowlet agent skill reference.md`。
 
 ## 升级流程(数据安全)

@@ -222,9 +222,14 @@ file "$UNIVERSAL_OUTPUT"
 for triple in aarch64-apple-darwin x86_64-apple-darwin; do
   cp "$UNIVERSAL_OUTPUT" "$BIN_DIR/knowlet-backend-$triple"
 done
+# --version proves the bundle starts; `agent skill` proves the Skill files
+# (package data, read through importlib.resources) made it into the bundle,
+# so Settings → Agents can't fail at install time.
 if [[ " $SIDECAR_ARCHES " == *" aarch64 "* ]]; then
   "$UNIVERSAL_OUTPUT" --version
+  "$UNIVERSAL_OUTPUT" agent skill >/dev/null
 fi
 if [[ " $SIDECAR_ARCHES " == *" x86_64 "* ]]; then
   arch -x86_64 "$UNIVERSAL_OUTPUT" --version
+  arch -x86_64 "$UNIVERSAL_OUTPUT" agent skill >/dev/null
 fi

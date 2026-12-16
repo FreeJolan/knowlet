@@ -14,7 +14,7 @@ knowlet 已有 CLI([ADR-0008](./0008-cli-parity-discipline.md) 要求每个 UI �
 
 ### 1. 接口形态:CLI + Skill,MCP 往后放
 
-外部 Agent 通过 `knowlet` CLI 读写知识库,knowlet 附带一份 `SKILL.md` 教 Agent 怎么用。CLI 直接读写 vault 文件,**不依赖 App 运行**(这一点与 Obsidian 的 CLI 不同)。App 开着时通过审计日志游标感知外部改动并刷新界面。MCP 入口留到以后,工具注册表本来就是 MCP 风格的 schema,届时成本很低。
+外部 Agent 通过 `knowlet` CLI 读写知识库,knowlet 附带一份 `SKILL.md` 教 Agent 怎么用。CLI 直接读写 vault 文件,**不依赖 App 运行**(这一点与 Obsidian 的 CLI 不同)。App 开着时通过审计日志游标感知外部改动并刷新界面:只有其它进程(CLI、Agent)写入的事件才算,App 自己的自动保存不会触发刷新。MCP 入口留到以后,工具注册表本来就是 MCP 风格的 schema,届时成本很低。
 
 ### 2. 面向机器的输出契约
 
@@ -30,6 +30,7 @@ knowlet 已有 CLI([ADR-0008](./0008-cli-parity-discipline.md) 要求每个 UI �
 - Agent 写入的笔记打来源标记:新建 `_origin: ai-drafted`,修改 `_origin: ai-revised`,并记录 `_origin_agent`。这是原则 8 规划过的字段,首次落地。
 - 审计日志记 `actor: llm` 并附 Agent 名;覆盖已有笔记前照常备份([ADR-0018](./0018-data-durability.md))。
 - 用户之后在 App 里改了这篇笔记的标题或正文,标记即清除:人已经过了一遍。历史仍在审计日志和备份里。
+- CLI 拒绝改写 frontmatter 已损坏的笔记(改写会丢掉标题、标签和自定义属性),也拒绝用空内容覆盖正文(多半是管道或 heredoc 出错),除非显式 `--allow-empty`。
 - Agent 身份来源:`--agent` 参数 > `KNOWLET_AGENT` 环境变量 > 自动识别(`CLAUDECODE=1` → `claude-code`)。
 
 App 内置 AI 的写入路径不变,仍按原则 1 走草稿 / diff 确认。
@@ -41,7 +42,7 @@ App 内置 AI 的写入路径不变,仍按原则 1 走草稿 / diff 确认。
 ### 5. 分发
 
 - 桌面版设置页提供"安装 knowlet 命令"(写一个指向 App 内置 CLI 的脚本到 `~/.local/bin/knowlet`)和"为 Agent 安装 Skill"。
-- CLI 找 vault 的顺序:`KNOWLET_VAULT` → 当前目录向上 → 桌面版最近打开的 vault。
+- CLI 找 vault 的顺序:`KNOWLET_VAULT` → 当前目录向上 → 桌面版最近打开的 vault。最后一步只在 App 安装的 `knowlet` 命令里生效(它设置 `KNOWLET_DESKTOP_RECENT_VAULTS`):开发者在仓库里 `uv run knowlet …` 不能悄悄写进用户的真实知识库。
 - 内置 CLI 从 PyInstaller onefile 改为 onedir,去掉每次调用的解压开销。
 
 ## Consequences

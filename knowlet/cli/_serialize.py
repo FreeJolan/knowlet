@@ -15,6 +15,7 @@ from rich.markup import escape
 from knowlet.cli._output import EXIT_UNUSABLE, fail
 from knowlet.core.note_ops import (
     AmbiguousNoteIdError,
+    CorruptedNoteError,
     InvalidNoteInputError,
     NoteConflictError,
     NoteGoneError,
@@ -47,6 +48,7 @@ def note_json(vault: Vault, note: Note) -> dict[str, Any]:
         "created_at": note.created_at,
         "updated_at": note.updated_at,
         "origin": origin.to_dict() if origin else None,
+        "frontmatter_status": note.frontmatter_status,
         "body": note.body,
     }
 
@@ -146,6 +148,13 @@ def note_errors() -> Iterator[None]:
             str(exc),
             hint="read the note again (`knowlet notes show <id> --json`) and retry "
             "with its updated_at",
+        )
+    except CorruptedNoteError as exc:
+        fail(
+            "corrupted_frontmatter",
+            str(exc),
+            hint="nothing was changed; open the note in the Knowlet app and repair its "
+            "properties first",
         )
     except InvalidNoteInputError as exc:
         fail("invalid_input", str(exc))

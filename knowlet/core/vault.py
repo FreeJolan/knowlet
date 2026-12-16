@@ -207,19 +207,14 @@ class Vault:
                 exc_info=True,
             )
 
-    def revision(self) -> str:
-        """Opaque token that changes whenever notes, folders or drafts
-        change — from this process or any other (the CLI, an agent).
-
-        Note and folder writes all land in the shared audit log; drafts
-        are rewritten atomically inside one flat directory, so its mtime
-        moves on every add / edit / removal. O(1) either way."""
-        latest = self.audit_log.latest_id() if self.audit_log is not None else None
+    def drafts_revision(self) -> int:
+        """Changes whenever a draft is added, edited or removed: drafts are
+        rewritten atomically inside one flat directory, so its mtime moves.
+        Part of the app's "changed behind my back?" token (ADR-0030)."""
         try:
-            drafts = self.drafts_dir.stat().st_mtime_ns
+            return self.drafts_dir.stat().st_mtime_ns
         except OSError:
-            drafts = 0
-        return f"{latest or '-'}:{drafts}"
+            return 0
 
     @property
     def notes_dir(self) -> Path:

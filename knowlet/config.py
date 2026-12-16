@@ -118,9 +118,10 @@ class VaultNotFoundError(RuntimeError):
 VaultSource = Literal["env", "cwd", "desktop"]
 
 # Path of the desktop app's recent-vault list (``{"version": 1,
-# "vaults": [most recent first]}``). The app's `knowlet` command shim and
-# its backend sidecar set this; the default covers a CLI installed some
-# other way (uv / pipx) next to the release app.
+# "vaults": [most recent first]}``). Set by the `knowlet` command the app
+# installs (and by the app's backend). Only then does the CLI fall back
+# to the app's vault: a developer's `uv run knowlet …` outside a vault
+# must not quietly reach the user's real knowledge base.
 DESKTOP_RECENT_VAULTS_ENV = "KNOWLET_DESKTOP_RECENT_VAULTS"
 _DESKTOP_APP_ID = "com.meowjolan.knowlet"
 
@@ -135,9 +136,9 @@ def default_desktop_recent_vaults_path() -> Path:
     return Path.home() / "Library" / "Application Support" / _DESKTOP_APP_ID / "recent-vaults.json"
 
 
-def desktop_recent_vaults_path() -> Path:
+def desktop_recent_vaults_path() -> Path | None:
     env = os.environ.get(DESKTOP_RECENT_VAULTS_ENV, "").strip()
-    return Path(env).expanduser() if env else default_desktop_recent_vaults_path()
+    return Path(env).expanduser() if env else None
 
 
 def desktop_recent_vault() -> Path | None:
@@ -146,8 +147,11 @@ def desktop_recent_vault() -> Path | None:
     External agents run the CLI from their own project directory, where
     neither ``KNOWLET_VAULT`` nor a ``.knowlet/`` ancestor exists; this
     lets them reach the vault the user is looking at (ADR-0030 §5)."""
+    path = desktop_recent_vaults_path()
+    if path is None:
+        return None
     try:
-        data = json.loads(desktop_recent_vaults_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     vaults = data.get("vaults") if isinstance(data, dict) else None

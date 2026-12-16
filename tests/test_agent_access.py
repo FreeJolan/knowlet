@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,6 @@ from knowlet.config import KnowletConfig, save_config
 from knowlet.core import agent_access
 from knowlet.core.audit_log import AuditEventStore
 from knowlet.core.backups import BackupStore
-from knowlet.core.embedding import make_backend
-from knowlet.core.index import Index
-from knowlet.core.note_ops import create_note
 from knowlet.core.vault import Vault
 from knowlet.web.server import create_app
 
@@ -174,48 +172,73 @@ def _web(tmp_path: Path) -> tuple[TestClient, Vault, KnowletConfig]:
     return TestClient(application), v, cfg
 
 
-def _external_create(v: Vault, cfg: KnowletConfig, title: str, *, agent: str | None) -> str:
-    """What `knowlet notes new` does from another process: its own
-    Vault / Index handles on the same files."""
-    other = Vault(
-        v.root, audit_log=AuditEventStore(v.root), backups=BackupStore(v.root), agent=agent
+def _cli(v: Vault, *argv: str) -> Any:
+    """Run the CLI in its own process, the way an agent does."""
+    env = {**os.environ, "KNOWLET_VAULT": str(v.root)}
+    env.pop("CLAUDECODE", None)
+    done = subprocess.run(
+        [sys.executable, "-m", "knowlet", *argv, "--json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
     )
-    idx = Index(other.db_path, make_backend("dummy", "dummy", cfg.embedding.dim))
-    idx.connect()
-    try:
-        note = create_note(other, idx, cfg, title=title, body="written elsewhere")
-    finally:
-        idx.close()
-    return note.id
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _external_create(v: Vault, title: str, *, agent: str) -> str:
+    note = _cli(
+        v, "notes", "new", "--title", title, "--body", "written elsewhere", "--agent", agent
+    )
+    return str(note["id"])
+
+
+def _revision(client: TestClient) -> str:
+    return str(client.get("/api/vault/revision").json()["revision"])
 
 
 def test_p14_revision_moves_when_another_process_writes(tmp_path: Path) -> None:
-    client, v, cfg = _web(tmp_path)
-    before = client.get("/api/vault/revision").json()["revision"]
-    assert client.get("/api/vault/revision").json()["revision"] == before
-    _external_create(v, cfg, "from the CLI", agent="claude-code")
-    after = client.get("/api/vault/revision").json()["revision"]
+    client, v, _cfg = _web(tmp_path)
+    before = _revision(client)
+    assert _revision(client) == before
+    _external_create(v, "from the CLI", agent="claude-code")
+    after = _revision(client)
     assert after != before
     titles = {n["title"] for n in client.get("/api/notes").json()}
     assert "from the CLI" in titles
+    _cli(v, "notes", "mkdir", "made-by-cli")
+    assert _revision(client) != after
 
 
-def test_p14_revision_moves_on_folder_ops_and_drafts(tmp_path: Path) -> None:
+def test_p14_the_apps_own_writes_do_not_move_the_revision(tmp_path: Path) -> None:
+    """Otherwise every autosave would refetch the whole UI a few seconds
+    later while the user types."""
+    client, _v, _cfg = _web(tmp_path)
+    created = client.post("/api/notes/new", json={"title": "typed in the app"}).json()
+    before = _revision(client)
+    for i in range(3):
+        r = client.put(
+            f"/api/notes/{created['id']}",
+            json={"title": "typed in the app", "body": f"draft {i}", "tags": []},
+        )
+        assert r.status_code == 200
+    client.post("/api/folders", json={"path": "app-folder"})
+    assert _revision(client) == before
+
+
+def test_p14_revision_moves_when_drafts_change(tmp_path: Path) -> None:
     client, v, _cfg = _web(tmp_path)
-    r0 = client.get("/api/vault/revision").json()["revision"]
-    v.mkdir_folder("new-folder")
-    r1 = client.get("/api/vault/revision").json()["revision"]
-    assert r1 != r0
+    before = _revision(client)
     from knowlet.core.drafts import Draft, DraftStore
 
     DraftStore(v.drafts_dir).save(Draft(title="t", body="b"))
-    r2 = client.get("/api/vault/revision").json()["revision"]
-    assert r2 != r1
+    assert _revision(client) != before
 
 
 def test_p15_origin_in_api_and_cleared_by_user_edit(tmp_path: Path) -> None:
-    client, v, cfg = _web(tmp_path)
-    note_id = _external_create(v, cfg, "agent wrote this", agent="claude-code")
+    client, v, _cfg = _web(tmp_path)
+    note_id = _external_create(v, "agent wrote this", agent="claude-code")
     got = client.get(f"/api/notes/{note_id}").json()
     assert got["origin"] == {"kind": "ai-drafted", "agent": "claude-code"}
 
@@ -267,3 +290,12 @@ def test_web_cli_install_unavailable_outside_desktop(
     client, _v, _cfg = _web(tmp_path)
     assert client.get("/api/agent-access").json()["cli"]["available"] is False
     assert client.post("/api/agent-access/cli/install").status_code == 409
+
+
+def test_uninstall_without_targets_leaves_foreign_skills_alone(home: Path) -> None:
+    foreign = home / ".claude" / "skills" / "knowlet"
+    foreign.mkdir(parents=True)
+    (foreign / "SKILL.md").write_text("mine", encoding="utf-8")
+    out = _cli_ok("agent", "uninstall", "--json")
+    assert out == {"uninstalled": []}
+    assert (foreign / "SKILL.md").exists()

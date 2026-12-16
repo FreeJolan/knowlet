@@ -41,6 +41,7 @@ from knowlet.core.note_ops import (
     create_note,
     list_folders,
     load_note,
+    locate_note_file,
     resolve_note_meta,
     update_note,
 )
@@ -184,6 +185,9 @@ def notes_update(
             help="updated_at of the copy you read; refuse to write if the note changed since.",
         ),
     ] = None,
+    allow_empty: Annotated[
+        bool, typer.Option("--allow-empty", help="Allow replacing the body with empty text.")
+    ] = False,
     agent: AgentOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -193,6 +197,15 @@ def notes_update(
     set_json_mode(as_json)
     new_body = read_text_arg(body, body_file, what="body")
     addition = read_text_arg(append, append_file, what="append")
+    # Empty input usually means a broken pipe or heredoc, not "erase it".
+    if new_body is not None and not new_body.strip() and not allow_empty:
+        fail(
+            "invalid_input",
+            "the new body is empty; nothing was changed",
+            hint="pass --allow-empty to clear the body on purpose",
+        )
+    if addition is not None and not addition.strip():
+        fail("invalid_input", "nothing to append; nothing was changed")
     vault = resolve_vault_or_die(agent=agent)
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
@@ -211,6 +224,7 @@ def notes_update(
                 add_tags=[t.strip() for t in (add_tag or []) if t.strip()],
                 remove_tags=[t.strip() for t in (remove_tag or []) if t.strip()],
                 base_updated_at=base_updated_at,
+                refuse_corrupted=True,
             )
     finally:
         idx.close()
@@ -503,7 +517,7 @@ def notes_purge(
     try:
         vault.purge_trashed(name)
     except (ValueError, FileNotFoundError) as exc:
-        fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+        fail("invalid_input", str(exc))
     if purged is not None:
         mark_purged(vault.root, [purged.id])
     if as_json:
@@ -526,7 +540,7 @@ def notes_mkdir(
     try:
         target = vault.mkdir_folder(folder)
     except ValueError as exc:
-        fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+        fail("invalid_input", str(exc))
     if as_json:
         emit({"path": _rel(vault, target)})
     else:
@@ -556,12 +570,15 @@ def notes_mv(
     idx = make_index(vault, cfg)
     try:
         meta = _resolve_note_meta(idx, note_id)
-        path = vault.resolve_note_path_from_index(meta["path"])
+        with note_errors():
+            path = locate_note_file(vault, idx, meta["id"])
         clean_folder = "" if target_folder in (".", "/") else target_folder
         try:
             new_path = vault.move_note(path, clean_folder, note_id=meta["id"])
+        except FileNotFoundError as exc:
+            fail("not_found", f"note file missing on disk: {exc}")
         except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+            fail("invalid_input", str(exc))
         _persist_folder_hint(vault, new_path)
         idx.update_note_path(meta["id"], str(new_path))
         mark_dirty(vault.root, [meta["id"]])
@@ -594,7 +611,7 @@ def notes_mvfolder(
         except FileNotFoundError as exc:
             fail("not_found", str(exc))
         except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+            fail("invalid_input", str(exc))
         moved = _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path)
         mark_dirty(vault.root, moved)
         if as_json:
@@ -622,7 +639,7 @@ def notes_rnfolder(
         except FileNotFoundError as exc:
             fail("not_found", str(exc))
         except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+            fail("invalid_input", str(exc))
         moved = _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path)
         mark_dirty(vault.root, moved)
         if as_json:
@@ -726,7 +743,7 @@ def notes_rmfolder(
         except FileNotFoundError as exc:
             fail("not_found", str(exc))
         except ValueError as exc:
-            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+            fail("invalid_input", str(exc))
         # delete_folder validated `folder`; the index rows still carry the
         # pre-trash paths.
         stale_ids = set(_index_ids_by_path_under(vault, idx, vault.notes_dir / folder).values())

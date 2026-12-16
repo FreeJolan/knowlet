@@ -103,9 +103,18 @@ def print_config_error(exc: ConfigLoadError) -> None:
 
 
 def load_config_or_default(vault: Vault) -> KnowletConfig:
+    from knowlet.cli._output import EXIT_UNUSABLE, fail, json_mode
+
     try:
         cfg = load_config(vault.root)
     except ConfigLoadError as exc:
+        if json_mode():
+            fail(
+                "config_error",
+                f"cannot load config file {exc.path}: {exc.problem}",
+                hint="fix the file by hand, or move it aside and run `knowlet config init`",
+                exit_code=EXIT_UNUSABLE,
+            )
         print_config_error(exc)
         raise typer.Exit(code=2) from exc
     # Activate the configured UI language for everything downstream.

@@ -52,7 +52,7 @@ External AI agents search, read and organize your knowledge base through the `kn
 Ground rules:
 
 - Agents write only when you ask. Notes they write are marked "Written by Claude Code" until you edit them yourself; every overwrite is backed up first.
-- Run outside a vault directory, the command uses the vault the desktop app opened last; `knowlet vault current` tells you which.
+- The `knowlet` command installed from the app uses the vault the app opened last; `knowlet vault current` tells you which. A CLI installed from source doesn't look for the app's vault: run it inside a vault or set `KNOWLET_VAULT`.
 - Every data-layer command takes `--json`; the full reference is `knowlet agent skill reference.md`.
 
 ## Upgrade flow (data safety)

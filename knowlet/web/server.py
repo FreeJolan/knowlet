@@ -47,6 +47,7 @@ from knowlet.chat.sediment import (
 from knowlet.config import KnowletConfig, desktop_recent_vaults_path, find_vault, load_config
 from knowlet.core import agent_access, note_ops
 from knowlet.core.agent_access import AgentAccessError
+from knowlet.core.audit_log import ExternalEventCursor
 from knowlet.core.backlinks import Wikilink, find_backlinks, note_links
 from knowlet.core.card import Card, parse_due
 from knowlet.core.digest_items import RawInfo
@@ -3771,12 +3772,21 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
 
     # ---------- external agents (ADR-0030) ----------
 
+    external_events: list[ExternalEventCursor] = []
+
     @app.get("/api/vault/revision")
     def vault_revision() -> dict[str, str]:
-        """Changes whenever notes, folders or drafts change — including
-        writes by the CLI / an agent in another process. The UI polls it
-        to refresh without a file watcher."""
-        return {"revision": vault.revision()}
+        """Changes when another process (the CLI, an AI agent) changes
+        notes or folders, or when drafts change. The app's own writes
+        don't move it, so polling it never refetches after an autosave.
+        The UI polls it to refresh without a file watcher."""
+        if vault.audit_log is None:
+            notes = "-"
+        else:
+            if not external_events:
+                external_events.append(ExternalEventCursor(vault.audit_log))
+            notes = external_events[0].latest()
+        return {"revision": f"{notes}:{vault.drafts_revision()}"}
 
     def _agent_access_status() -> dict[str, Any]:
         exe = agent_access.desktop_cli_path()
@@ -7788,7 +7798,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             name=payload.name,
             created_at=existing.created_at if existing else UserProfile(body="").created_at,
         )
-        write_profile(vault.profile_path, profile)
+        write_profile(vault.profile_path, profile, backups=vault.backups)
         # Refresh runtime so the next chat turn sees the new profile.
         runtime.user_profile = profile
         from knowlet.chat.prompts import build_chat_system_prompt

@@ -93,7 +93,18 @@ let failed = false;
       agentNoteId = created.id;
       assert(created.origin?.kind === "ai-drafted", "CLI reports the agent mark");
       // No reload, no click: the tree picks it up on its own.
-      await expectRow(page, "Agent meeting summary", REFRESH_MS);
+      try {
+        await expectRow(page, "Agent meeting summary", REFRESH_MS);
+      } catch (e) {
+        const diag = await page.evaluate(async () => ({
+          visibility: document.visibilityState,
+          lastPolled: document.documentElement.dataset.vaultRevision ?? null,
+          serverNow: await (await fetch("/api/vault/revision")).json(),
+          tree: JSON.stringify(await (await fetch("/api/tree")).json()).slice(0, 400),
+        }));
+        console.error("poller diagnostics:", JSON.stringify(diag));
+        throw e;
+      }
     });
 
     await runTest("P15: the note shows who wrote it", async () => {

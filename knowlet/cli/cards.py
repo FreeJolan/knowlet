@@ -12,7 +12,7 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 from knowlet.cli._common import console, resolve_vault_or_die
-from knowlet.cli._output import JsonOpt, emit, fail, set_json_mode
+from knowlet.cli._output import EXIT_UNUSABLE, JsonOpt, emit, fail, set_json_mode
 from knowlet.cli._serialize import card_json
 
 if TYPE_CHECKING:
@@ -153,14 +153,19 @@ def run_cards_review(limit: int = 20) -> None:
 
 def _find_card(store: CardStore, card_id: str) -> Card:
     card = store.get(card_id)
-    if card is None:
-        for c in store.list_cards():
-            if c.id.startswith(card_id):
-                card = c
-                break
-    if card is None:
+    if card is not None:
+        return card
+    matches = [c for c in store.list_cards() if c.id.startswith(card_id)]
+    if not matches:
         fail("not_found", f"card not found: {card_id}")
-    return card
+    if len(matches) > 1:
+        fail(
+            "ambiguous_id",
+            f"card id prefix {card_id!r} matches {len(matches)} cards; pass a longer id",
+            exit_code=EXIT_UNUSABLE,
+            candidates=[{"id": c.id, "front": c.front[:60]} for c in matches],
+        )
+    return matches[0]
 
 
 @app.command("rate")

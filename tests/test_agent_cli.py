@@ -572,3 +572,105 @@ def test_p3_stale_absolute_index_path_never_leaves_the_vault(vault: Vault, tmp_p
     assert Path(out["path"]).is_relative_to(vault.root)
     assert "agent text" in out["body"]
     assert original.read_text(encoding="utf-8") == "ORIGINAL — must not be touched"
+
+
+# ------------------------------------------------------------------ review fixes
+
+
+def test_update_refuses_a_note_with_broken_frontmatter(vault: Vault) -> None:
+    """Rewriting it would replace its title, tags and custom fields with
+    defaults; the app shows a repair notice first, the CLI cannot."""
+    path = vault.notes_dir / "01JBROKEN000000000000000000.md"
+    original = "---\ntitle: Keep me\ntags: [keepme]\ncustom: [unclosed\n---\nbody\n"
+    path.write_text(original, encoding="utf-8")
+    assert _run("reindex").exit_code == 0
+    note_id = _ok("ls", "--json", "--all")[0]["id"]
+    shown = _ok("notes", "show", note_id, "--json")
+    assert shown["frontmatter_status"] == "corrupted"
+    err = _err("notes", "update", note_id, "--append", "x", "--json", code=1)
+    assert err["code"] == "corrupted_frontmatter"
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_update_refuses_to_erase_a_body_with_empty_input(vault: Vault) -> None:
+    note = _new("Precious", "do not lose me")
+    err = _err("notes", "update", note["id"], "--body-file", "-", "--json", code=1, stdin="")
+    assert err["code"] == "invalid_input"
+    assert _ok("notes", "show", note["id"], "--json")["body"].strip() == "do not lose me"
+    err = _err("notes", "update", note["id"], "--append-file", "-", "--json", code=1, stdin="\n")
+    assert err["code"] == "invalid_input"
+    out = _ok("notes", "update", note["id"], "--body", "", "--allow-empty", "--json")
+    assert out["body"] == ""
+
+
+def test_json_mode_reports_unexpected_errors_as_json(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (vault.root / ".knowlet" / "config.toml").write_text("not = [valid toml", encoding="utf-8")
+    err = _err("search", "anything", "--json", code=2)
+    assert err["code"] == "config_error"
+
+
+def test_json_mode_maps_a_crash_to_an_internal_error(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("knowlet.cli.main.search_notes", boom)
+    err = _err("search", "anything", "--json", code=1)
+    assert err["code"] == "internal"
+    assert "kaboom" in err["message"]
+
+
+def test_mv_finds_a_note_moved_outside_knowlet(vault: Vault) -> None:
+    note = _new("Moved in Finder")
+    elsewhere = vault.notes_dir / "finder"
+    elsewhere.mkdir()
+    Path(note["path"]).rename(elsewhere / Path(note["path"]).name)
+    out = _ok("notes", "mv", note["id"], "sorted", "--json")
+    assert out["folder"] == "sorted"
+
+
+def test_user_set_backs_up_and_refuses_empty(vault: Vault) -> None:
+    _ok("user", "set", "--body", "first version", "--json")
+    err = _err("user", "set", "--body-file", "-", "--json", code=1, stdin="")
+    assert err["code"] == "invalid_input"
+    _ok("user", "set", "--body", "second version", "--json")
+    backups = list((vault.root / ".knowlet" / "backups").rglob("*"))
+    assert any(p.is_file() and "first version" in p.read_text(encoding="utf-8") for p in backups)
+
+
+def test_desktop_vault_is_only_used_through_the_installed_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A developer's `uv run knowlet …` outside a vault must not reach the
+    user's real vault; only the app-installed command opts in."""
+    from knowlet.config import desktop_recent_vault
+
+    monkeypatch.delenv("KNOWLET_DESKTOP_RECENT_VAULTS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    real = _make_vault(tmp_path / "real-vault")
+    app_dir = tmp_path / "Library" / "Application Support" / "com.meowjolan.knowlet"
+    app_dir.mkdir(parents=True)
+    (app_dir / "recent-vaults.json").write_text(
+        json.dumps({"version": 1, "vaults": [str(real.root)]}), encoding="utf-8"
+    )
+    assert desktop_recent_vault() is None
+
+
+def test_ambiguous_card_prefix_is_refused(vault: Vault) -> None:
+    ids = [_ok("cards", "new", "--front", f"Q{i}", "--back", "A", "--json")["id"] for i in range(2)]
+    common = ""
+    for x, y in zip(ids[0], ids[1], strict=True):
+        if x != y:
+            break
+        common += x
+    err = _err("cards", "rate", common, "good", "--json", code=2)
+    assert err["code"] == "ambiguous_id"
+
+
+def test_invalid_input_exits_1_everywhere(vault: Vault) -> None:
+    assert _err("notes", "mkdir", "../out", "--json", code=1)["code"] == "invalid_input"
+    note = _new("x")
+    assert _err("notes", "mv", note["id"], ".hidden", "--json", code=1)["code"] == "invalid_input"

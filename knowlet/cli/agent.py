@@ -14,7 +14,7 @@ from rich.markup import escape
 
 from knowlet.cli._common import console
 from knowlet.cli._output import JsonOpt, emit, fail, set_json_mode
-from knowlet.config import desktop_recent_vaults_path
+from knowlet.config import default_desktop_recent_vaults_path, desktop_recent_vaults_path
 from knowlet.core import agent_access
 from knowlet.core.agent_access import AgentAccessError
 
@@ -88,7 +88,7 @@ def agent_uninstall(targets: TargetOpt = None, as_json: JsonOpt = False) -> None
     set_json_mode(as_json)
     chosen = targets or [t.id for t in agent_access.skill_status() if t.managed]
     done = []
-    for target_id in _targets(chosen):
+    for target_id in _targets(chosen) if chosen else []:
         try:
             done.append(agent_access.uninstall_skill(target_id))
         except AgentAccessError as exc:
@@ -135,7 +135,9 @@ def agent_install_cli(
         status = agent_access.install_cli_shim(
             bin_dir or agent_access.default_bin_dir(),
             executable=exe,
-            recent_vaults=recent_vaults or desktop_recent_vaults_path(),
+            recent_vaults=recent_vaults
+            or desktop_recent_vaults_path()
+            or default_desktop_recent_vaults_path(),
         )
     except AgentAccessError as exc:
         _fail_access(exc)

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,6 +70,30 @@ class AuditEvent:
     payload: dict[str, Any] = field(default_factory=dict)
     id: str = field(default_factory=new_id)
     ts: str = field(default_factory=now_iso)
+
+
+# Ids of the events this process appended (any store instance). A long-
+# running process — the app's backend — uses it to tell its own writes
+# from another process's (the CLI run by an agent), ADR-0030. Bounded:
+# only recent ids matter, since readers check new events every few
+# seconds.
+_OWN_EVENT_LIMIT = 20_000
+_own_event_ids: set[str] = set()
+_own_event_order: deque[str] = deque()
+_own_event_lock = threading.Lock()
+
+
+def _remember_own_event(event_id: str) -> None:
+    with _own_event_lock:
+        _own_event_ids.add(event_id)
+        _own_event_order.append(event_id)
+        while len(_own_event_order) > _OWN_EVENT_LIMIT:
+            _own_event_ids.discard(_own_event_order.popleft())
+
+
+def is_own_event(event_id: str) -> bool:
+    with _own_event_lock:
+        return event_id in _own_event_ids
 
 
 def events_db_path(vault_root: Path) -> Path:
@@ -216,6 +241,7 @@ class AuditEventStore:
                 ),
             )
             conn.commit()
+        _remember_own_event(event.id)
         return event
 
     # ------------------------------------------------------- queries
@@ -227,13 +253,26 @@ class AuditEventStore:
         return int(row[0]) if row else 0
 
     def latest_id(self) -> str | None:
-        """Id of the newest event, or None for an empty log. Every process
-        writing to the vault appends here, so this works as a cheap
-        "anything changed?" cursor (ADR-0030 §1)."""
+        """Id of the newest event, or None for an empty log."""
         conn = self._connect()
         with self._lock:
             row = conn.execute("SELECT id FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
         return str(row[0]) if row else None
+
+    def rows_after(self, rowid: int) -> list[tuple[int, str]]:
+        """``(rowid, id)`` of every event after ``rowid``, oldest first."""
+        conn = self._connect()
+        with self._lock:
+            rows = conn.execute(
+                "SELECT rowid, id FROM events WHERE rowid > ? ORDER BY rowid", (int(rowid),)
+            ).fetchall()
+        return [(int(r[0]), str(r[1])) for r in rows]
+
+    def max_rowid(self) -> int:
+        conn = self._connect()
+        with self._lock:
+            row = conn.execute("SELECT MAX(rowid) FROM events").fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
 
     def query(
         self,
@@ -338,6 +377,29 @@ class AuditEventStore:
 
 
 # ----------------------------------------------------------- helpers
+
+
+class ExternalEventCursor:
+    """The newest event another process appended to this log.
+
+    Every process writing to a vault appends to its audit log, so the
+    app's backend polls this to notice what the CLI / an agent changed,
+    while its own writes (autosave, in-app AI calls) don't count. Reads
+    only the events added since the last call: O(new events)."""
+
+    def __init__(self, store: AuditEventStore):
+        self._store = store
+        self._lock = threading.Lock()
+        self._rowid = store.max_rowid()
+        self._latest = store.latest_id() or "-"
+
+    def latest(self) -> str:
+        with self._lock:
+            for rowid, event_id in self._store.rows_after(self._rowid):
+                self._rowid = rowid
+                if not is_own_event(event_id):
+                    self._latest = event_id
+            return self._latest
 
 
 def _row_to_event(row: tuple[Any, ...]) -> AuditEvent:
