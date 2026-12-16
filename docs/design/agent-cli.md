@@ -29,38 +29,38 @@
 ```
 P1  定位 vault — 任意目录下运行,自动找到桌面版当前 vault;`vault current` 说明来源
     分支:哪里都找不到 → vault_not_found + 提示,退出码 2
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P2  搜索 — `search <q> --json` 返回完整 ID、标题、文件夹、片段
     分支:空查询 → invalid_input;无结果 → 空数组
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P3  阅读 — `notes show <id|前缀> --json`
     分支:不存在 → not_found(1);前缀撞了 → ambiguous_id(2) 并列出候选
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P4  新建 — `notes new --title … --body-file - [--folder --tag --kind --agent] --json`
     落盘 + 索引 + 同步记账 + 来源标记 + 审计 actor=llm
     分支:空标题 / 文件夹越界 → invalid_input,什么都不写
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P5  修改 — `notes update <id> (--body-file | --append …) [--base-updated-at] --json`
     分支:基准时间对不上 → conflict,什么都不写;改前自动备份
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P6  浏览 — `ls --json [--folder --all]`、`notes folders`、`tags list/show`、`notes backlinks`
     分支:文件夹不存在 → not_found
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P7  整理 — `notes mv / mkdir / rnfolder / mvfolder / rmfolder / delete / restore / trash --json`
     分支:非交互下删除缺 --yes → confirmation_required,不挂起;restore 撤销删除
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P8  草稿 — `drafts list / show / new / commit / reject --json`
     分支:reject 进归档,可恢复
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P9  卡片 — `cards new / due / show / rate --json`
-    分支:卡片不存在 → not_found;评分非法 → 用法错误
-    □ implemented   □ tested   □ dogfooded
+    分支:卡片不存在 → not_found;评分非法 → invalid_input
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P10 用户档案 — `user show --json`、`user set --body-file -`
     分支:档案不存在 → exists: false
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P11 安装 Skill — `agent install [--target]`、`agent status`、`agent uninstall`
     分支:目标位置已有同名但非 knowlet 管理的 Skill → 拒绝覆盖
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 ```
 
 ### 用户在 App 里
@@ -68,19 +68,47 @@ P11 安装 Skill — `agent install [--target]`、`agent status`、`agent uninst
 ```
 P12 一键安装命令 — 设置 → Agent 接入 → 安装 knowlet 命令
     分支:~/.local/bin 不在 PATH → 显示怎么加;卸载
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P13 一键安装 Skill — 同一页,按 Agent 安装 / 卸载,显示是否过期
     分支:卸载;App 升级后 Skill 版本落后 → 提示更新
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P14 实时看到外部改动 — App 开着,Agent 新建 / 修改笔记,几秒内出现在文件树和编辑器里
     分支:编辑器里有未保存的改动 → 沿用现有冲突提示,不丢数据
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P15 来源标记可见 — 打开 Agent 写的笔记,标题区显示"由 Claude Code 写入"
     分支:用户改了标题或正文 → 标记消失,frontmatter 同步清除
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 P16 冷启动 — 通过安装的命令调用,单次 < 1.5 s(onefile 实测 3.8–5.4 s)
-    □ implemented   □ tested   □ dogfooded
+    ☑ implemented   ☑ tested   ✓ dogfooded
 ```
+
+### 路径 × 测试(E.1)
+
+```
+P1  tests/test_agent_cli.py:95, :101, :124
+P2  tests/test_agent_cli.py:137, :150, :155
+P3  tests/test_agent_cli.py:163, :172, :177, :540, :555
+P4  tests/test_agent_cli.py:193, :226, :234, :242, :250
+P5  tests/test_agent_cli.py:262, :279, :289, :306, :321, :333, :341
+P6  tests/test_agent_cli.py:350, :360, :365, :373
+P7  tests/test_agent_cli.py:389, :396, :412, :427
+P8  tests/test_agent_cli.py:439, :462
+P9  tests/test_agent_cli.py:472, :482
+P10 tests/test_agent_cli.py:495
+P11 tests/test_agent_access.py:49, :60, :82, :91
+P12 tests/test_agent_access.py:117, :145, :154, :238, :263
+    frontend/scripts/e2e/agent-access.mjs:216, :251, :284
+P13 tests/test_agent_access.py:238
+    frontend/scripts/e2e/agent-access.mjs:236, :262
+P14 tests/test_agent_access.py:192, :203
+    frontend/scripts/e2e/agent-access.mjs:82, :109, :137
+P15 tests/test_agent_access.py:216
+    frontend/scripts/e2e/agent-access.mjs:99, :124
+P16 实测(打包后的 onedir CLI):真实 vault 副本上每条命令 0.33-0.45 s;测试版 App 在虚拟机里装好的 `knowlet` 命令 0.37 s
+App 后端 tests/test_agent_cli.py:520(`knowlet web` 永远以用户身份写入)
+```
+
+dogfood:真实 vault 副本(先删同步凭证)上跑了读 / 追加 / 新建 / 删除 / 恢复 / 搜索,原有 frontmatter 字段一个不少、正文原样保留、覆盖前有备份,原 vault 文件未被触碰;测试版 App 在 jotlet-test 虚拟机里走通了安装命令 / 安装 Skill / Agent 新建笔记出现在文件树 / 来源标记 / 打开中的笔记被 Agent 追加后自动刷新。
 
 ### 推迟
 

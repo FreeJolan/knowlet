@@ -41,6 +41,20 @@ knowlet web               # 浏览器界面 — http://127.0.0.1:8765
 
 默认 LLM 路径是本机 `cliproxyapi` + Codex/GPT 5.5:`http://127.0.0.1:8317/v1` + `gpt-5.5`。LLM 服务仍可以是任何 OpenAI-compatible 端点 —— 官方 OpenAI、OpenRouter、Ollama,或用社区 wrapper 把 Codex / Cursor 类工具暴露成 OpenAI 协议。knowlet 会通过配置/doctor 探测端点支持的能力(文本、流式、tool calling、Responses、hosted web search),不要求用户手动声明 provider 来源。详见 [ADR-0005](./docs/decisions/0005-llm-integration-strategy.md) 与 [`docs/roadmap/ai-modes-roadmap.md`](./docs/roadmap/ai-modes-roadmap.md)。
 
+## 在 Claude Code / Codex / Antigravity 里用
+
+外部 AI Agent 通过 `knowlet` 命令检索、阅读和整理你的知识库,不需要打开 App(决策见 [ADR-0030](./docs/decisions/0030-external-agent-access.md))。
+
+1. 桌面版:**设置 → Agent 接入**,点「安装 knowlet 命令」,再为你用的 Agent 安装 Skill。
+   源码安装的话:`knowlet agent install`(Skill)即可,命令本身已经在 PATH 里。
+2. 在 Agent 里直接说:「在我的 knowlet 里搜一下……」「把这段总结存进 knowlet 的 inbox」。
+
+几点约定:
+
+- Agent 只在你明确要求时才写入;它写的笔记会显示「由 Claude Code 写入」,你改过一次后标记消失。每次覆盖前都有备份。
+- 命令不在 vault 目录里运行时,会用桌面版最近打开的那个 vault;`knowlet vault current` 可以确认是哪个。
+- 所有数据层命令都支持 `--json`,完整说明见 `knowlet agent skill reference.md`。
+
 ## 升级流程(数据安全)
 
 knowlet 仍在快速迭代(0.0.x)。每次 `git pull` 拉新代码前,**强烈建议先打一份 vault 快照**,出问题随时能恢复:

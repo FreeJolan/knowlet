@@ -41,6 +41,20 @@ knowlet web               # browser UI — http://127.0.0.1:8765
 
 The default LLM path is local `cliproxyapi` + Codex/GPT 5.5: `http://127.0.0.1:8317/v1` + `gpt-5.5`. The endpoint can still be any OpenAI-compatible service — OpenAI, OpenRouter, Ollama, or a community wrapper that exposes Codex / Cursor-style tools as an OpenAI endpoint. Knowlet probes the configured endpoint for capabilities (text, streaming, tool calling, Responses, hosted web search), so users do not have to manually declare the provider source. See [ADR-0005](./docs/decisions/0005-llm-integration-strategy.en.md) and [`docs/roadmap/ai-modes-roadmap.md`](./docs/roadmap/ai-modes-roadmap.md).
 
+## Use it from Claude Code / Codex / Antigravity
+
+External AI agents search, read and organize your knowledge base through the `knowlet` command; the app does not need to be open (see [ADR-0030](./docs/decisions/0030-external-agent-access.md)).
+
+1. Desktop app: **Settings → Agents**, click "Install knowlet command", then install the Skill for the agents you use.
+   From source: `knowlet agent install` installs the Skill; the command is already on your PATH.
+2. Ask your agent: "search my knowlet for …", "save this summary to my knowlet inbox".
+
+Ground rules:
+
+- Agents write only when you ask. Notes they write are marked "Written by Claude Code" until you edit them yourself; every overwrite is backed up first.
+- Run outside a vault directory, the command uses the vault the desktop app opened last; `knowlet vault current` tells you which.
+- Every data-layer command takes `--json`; the full reference is `knowlet agent skill reference.md`.
+
 ## Upgrade flow (data safety)
 
 knowlet is still iterating fast (0.0.x). Before every `git pull`, **make a vault snapshot first** so you can roll back if anything goes sideways:
