@@ -11,8 +11,13 @@
  * reloads through NoteView's existing external-change handling (unsaved
  * input is kept, never overwritten).
  *
- * The last poll outcome is mirrored on <html data-vault-revision=…> so
- * e2e runs can tell "not polling" from "nothing changed".
+ * The first successful poll refreshes once too: whatever changed between
+ * the app's initial fetches and that poll would otherwise become the
+ * baseline and never show up.
+ *
+ * The last poll outcome is mirrored on <html data-vault-revision=…>,
+ * with poll / refresh counts, so e2e runs can tell "not polling" from
+ * "nothing changed".
  */
 
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +27,8 @@ import { getVaultRevision } from "@/api/client";
 import { QK } from "@/lib/queryClient";
 
 export const VAULT_REVISION_POLL_MS = 3000;
+// A request that never answers must not freeze polling (inFlight).
+const REVISION_TIMEOUT_MS = 5000;
 
 const VAULT_QUERY_KEYS: readonly (readonly unknown[])[] = [
   QK.tree,
@@ -52,18 +59,27 @@ export function useVaultRevisionWatcher(
     let last: string | null = null;
     let inFlight = false;
     let stopped = false;
+    let polls = 0;
+    let refreshes = 0;
+    const marks = document.documentElement.dataset;
     const check = async () => {
       if (inFlight || document.visibilityState !== "visible") return;
       inFlight = true;
       try {
-        const { revision } = await getVaultRevision();
+        const { revision } = await getVaultRevision(REVISION_TIMEOUT_MS);
         if (stopped) return;
-        if (last !== null && revision !== last) invalidateVaultQueries(qc);
+        polls += 1;
+        if (revision !== last) {
+          invalidateVaultQueries(qc);
+          refreshes += 1;
+        }
         last = revision;
-        document.documentElement.dataset.vaultRevision = revision;
+        marks.vaultRevision = revision;
+        marks.vaultRevisionPolls = String(polls);
+        marks.vaultRevisionRefreshes = String(refreshes);
       } catch {
-        // Backend restarting / vault switching: try again next tick.
-        document.documentElement.dataset.vaultRevision = "error";
+        // Backend restarting / vault switching / timed out: next tick.
+        marks.vaultRevision = "error";
       } finally {
         inFlight = false;
       }

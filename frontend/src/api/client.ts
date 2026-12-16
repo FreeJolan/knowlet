@@ -87,8 +87,8 @@ export const getHealth = (): Promise<HealthInfo> => request("GET", "/api/health"
 
 /** Changes whenever notes, folders or drafts change, including writes
  *  made by the `knowlet` CLI / an AI agent in another process. */
-export const getVaultRevision = (): Promise<{ revision: string }> =>
-  request("GET", "/api/vault/revision");
+export const getVaultRevision = (timeoutMs?: number): Promise<{ revision: string }> =>
+  request("GET", "/api/vault/revision", undefined, { timeoutMs });
 
 export interface AgentCliStatus {
   /** False outside the desktop app (nothing to point the command at). */

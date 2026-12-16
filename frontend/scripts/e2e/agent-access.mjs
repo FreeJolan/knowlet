@@ -99,6 +99,11 @@ let failed = false;
         const diag = await page.evaluate(async () => ({
           visibility: document.visibilityState,
           lastPolled: document.documentElement.dataset.vaultRevision ?? null,
+          polls: document.documentElement.dataset.vaultRevisionPolls ?? null,
+          refreshes: document.documentElement.dataset.vaultRevisionRefreshes ?? null,
+          rows: Array.from(document.querySelectorAll('[role="tree"] .group')).map(
+            (el) => el.textContent,
+          ),
           serverNow: await (await fetch("/api/vault/revision")).json(),
           tree: JSON.stringify(await (await fetch("/api/tree")).json()).slice(0, 400),
         }));
