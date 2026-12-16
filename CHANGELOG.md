@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.0.29] - 2026-12-16
+
+Use your knowledge base from Claude Code, Codex, Antigravity and other AI
+agents, through the `knowlet` command.
+
+Agents
+
+- Settings → Agents installs a `knowlet` command and a Knowlet skill for
+  Claude Code, Codex / Cursor / Gemini CLI and Antigravity. Ask your agent
+  to search, read, save, append to or organize notes; it works whether or
+  not the app is open, and finds the vault the app has open.
+- Notes an agent writes show "Written by Claude Code" (or the agent's name)
+  until you edit them yourself. Agents only write when you ask, and every
+  overwrite is backed up first.
+- The app picks up changes made outside it (by an agent or the command)
+  within a few seconds, without a reload. Text you are still typing is
+  never overwritten; if the note changed meanwhile, your text is kept and
+  offered back.
+
+Command line
+
+- New: `knowlet search`, `notes show / new / update / folders`,
+  `vault current`, `cards rate`, `user set`, `drafts new` and
+  `knowlet agent` (install the skill and the command).
+- Every data command takes `--json`: one JSON document on success, a JSON
+  error and a non-zero exit code on failure, and no prompt that could hang
+  a script. JSON output always carries complete note ids.
+- `notes update` can append instead of rewriting, and refuses to overwrite
+  a note that changed since you read it (`--base-updated-at`).
+- A restored note is searchable again right away, and a note moved outside
+  Knowlet is still found by its id.
+
+Desktop
+
+- The app and the `knowlet` command start much faster: each command now
+  takes about 0.3 s instead of 4-6 s, and the app's backend no longer
+  unpacks itself on every launch.
+
 ## [0.0.28] - 2026-12-15
 
 Desktop follow-up release: web links open in your browser, switching

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Knowlet",
-  "version": "0.0.28",
+  "version": "0.0.29",
   "identifier": "com.meowjolan.knowlet",
   "build": {
     "frontendDist": "../dist",
@@ -31,8 +31,8 @@
     ],
     "resources": {
       "../dist": "frontend-dist",
-      "binaries/knowlet-backend-aarch64-apple-darwin": "knowlet-sidecars/knowlet-backend-aarch64-apple-darwin",
-      "binaries/knowlet-backend-x86_64-apple-darwin": "knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
+      "binaries/sidecars/knowlet-backend-aarch64-apple-darwin": "knowlet-sidecars/knowlet-backend-aarch64-apple-darwin",
+      "binaries/sidecars/knowlet-backend-x86_64-apple-darwin": "knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
     },
     "macOS": {
       "minimumSystemVersion": "13.0",

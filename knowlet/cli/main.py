@@ -26,6 +26,7 @@ from rich.prompt import Prompt
 from typer.core import TyperGroup
 
 from knowlet import __version__
+from knowlet.cli import agent as agent_cli
 from knowlet.cli import backups as backups_cli
 from knowlet.cli import capture as capture_cli
 from knowlet.cli import cards as cards_cli
@@ -50,6 +51,8 @@ from knowlet.cli._common import (
     resolve_vault_or_die,
 )
 from knowlet.cli._doctor import print_doctor, run_doctor_checks
+from knowlet.cli._output import JsonOpt, emit, fail, json_mode, set_json_mode
+from knowlet.cli._serialize import hit_json, note_row_json
 from knowlet.cli.chat_repl import run_chat
 from knowlet.config import (
     ConfigLoadError,
@@ -71,6 +74,7 @@ from knowlet.core.index import (
     reindex_vault,
 )
 from knowlet.core.mining.task_store import AmbiguousTaskIdError
+from knowlet.core.note_ops import folder_exists, list_note_rows, search_notes
 from knowlet.core.vault import Vault
 
 # Errors that describe a user-fixable situation (stale index after an
@@ -89,8 +93,29 @@ class _KnowletGroup(TyperGroup):
         try:
             return super().invoke(ctx)
         except _USER_FACING_ERRORS as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
+            code = (
+                "index_mismatch"
+                if isinstance(exc, IndexDimensionMismatchError)
+                else ("ambiguous_id")
+            )
+            hint = (
+                "run `knowlet reindex --rebuild`"
+                if isinstance(exc, IndexDimensionMismatchError)
+                else None
+            )
+            fail(code, str(exc), hint=hint, exit_code=2)
+        except (click.exceptions.Exit, click.exceptions.Abort, click.ClickException):
+            raise
+        except Exception as exc:
+            # ADR-0030 §2: in --json mode even a crash is a JSON error, so
+            # an agent reading stderr gets something it can parse.
+            if not json_mode():
+                raise
+            fail(
+                "internal",
+                f"{type(exc).__name__}: {exc}",
+                hint="this is a knowlet bug; nothing was reported",
+            )
 
 
 app = typer.Typer(
@@ -115,6 +140,7 @@ app.add_typer(graph_cli.app, name="graph")
 app.add_typer(events_cli.app, name="events")
 app.add_typer(backups_cli.app, name="backups")
 app.add_typer(sync_cli.app, name="sync")
+app.add_typer(agent_cli.app, name="agent")
 
 DESKTOP_PARENT_PID_ENV = "KNOWLET_DESKTOP_PARENT_PID"
 # uvicorn stops waiting for in-flight responses (a streaming chat turn can
@@ -137,6 +163,7 @@ def _root(
         bool, typer.Option("--version", help="Show version and exit.", is_eager=True)
     ] = False,
 ) -> None:
+    set_json_mode(False)
     if version:
         console.print(f"knowlet {__version__}")
         raise typer.Exit()
@@ -171,7 +198,9 @@ def web(
     """
     from knowlet.web.server import create_app
 
-    vault = resolve_vault_or_die()
+    # The app's backend: whatever the person does in the UI is theirs,
+    # even if this server was started from inside an AI agent's shell.
+    vault = resolve_vault_or_die(as_user=True)
     cfg = load_config_or_default(vault)
 
     try:
@@ -281,19 +310,78 @@ def ls(
         typer.Option("--recent", help="Sort by updated_at (default is created_at)."),
     ] = False,
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max rows.")] = 20,
+    show_all: Annotated[bool, typer.Option("--all", help="No row limit.")] = False,
+    folder: Annotated[
+        str | None,
+        typer.Option(
+            "--folder", help="Only notes directly in this folder ('' or '.' = top level)."
+        ),
+    ] = None,
+    as_json: JsonOpt = False,
 ) -> None:
-    """List Notes in the current vault."""
+    """List Notes in the current vault (newest first)."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
+    clean_folder = None if folder is None else folder.strip().strip("/").removeprefix(".")
     try:
-        rows = idx.list_notes(limit=limit, order="updated_at" if recent else "created_at")
+        if clean_folder and not folder_exists(vault, clean_folder):
+            fail("not_found", f"folder not found: {clean_folder}")
+        rows = list_note_rows(
+            vault,
+            idx,
+            folder=clean_folder,
+            limit=None if show_all else limit,
+            order="updated_at" if recent else "created_at",
+        )
     finally:
         idx.close()
+    if as_json:
+        emit([note_row_json(r) for r in rows])
+        return
     if not rows:
         console.print("[dim]no notes yet — start a chat and use :save[/dim]")
         return
     render_notes_table(rows, recent=recent)
+
+
+@app.command("search")
+def search(
+    query: Annotated[str, typer.Argument(help="What to look for, in any language.")],
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max hits (1-50).")] = 10,
+    as_json: JsonOpt = False,
+) -> None:
+    """Search Notes (keyword + semantic). Hits carry full note ids."""
+    from rich.table import Table
+
+    set_json_mode(as_json)
+    if not query.strip():
+        fail("invalid_input", "query is empty")
+    vault = resolve_vault_or_die()
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        hits = search_notes(
+            vault, idx, query, top_k=max(1, min(50, limit)), rrf_k=cfg.retrieval.rrf_k
+        )
+    finally:
+        idx.close()
+    if as_json:
+        emit([hit_json(h) for h in hits])
+        return
+    if not hits:
+        console.print("[dim]no matching notes[/dim]")
+        return
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("id", style="dim", no_wrap=True)
+    table.add_column("title")
+    table.add_column("folder", style="cyan")
+    table.add_column("snippet", style="dim")
+    for h in hits:
+        snippet = " ".join(h.snippet.split())
+        table.add_row(h.id, escape(h.title), escape(h.folder), escape(snippet[:120]))
+    console.print(table)
 
 
 @app.command("reindex")

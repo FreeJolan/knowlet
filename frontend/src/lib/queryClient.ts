@@ -41,4 +41,5 @@ export const QK = {
   syncPushErrors: ["sync-push-errors"] as const,
   favorites: ["favorites"] as const,
   llmConfig: ["llm-config"] as const,
+  agentAccess: ["agent-access"] as const,
 };

@@ -100,11 +100,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p frontend/dist frontend/src-tauri/binaries
+          # A cached target/ may hold the pre-onedir sidecar copies as files
+          # where tauri-build now needs folders.
+          rm -rf frontend/src-tauri/target/*/knowlet-sidecars frontend/src-tauri/target/*/*/knowlet-sidecars
           [[ -f frontend/dist/index.html ]] || echo '<!doctype html><title>Knowlet</title>' > frontend/dist/index.html
           for triple in aarch64-apple-darwin x86_64-apple-darwin; do
             bin="frontend/src-tauri/binaries/knowlet-backend-$triple"
             : > "$bin"
             chmod 755 "$bin"
+            # onedir sidecar folders, mapped as app resources
+            sidecar="frontend/src-tauri/binaries/sidecars/knowlet-backend-$triple"
+            mkdir -p "$sidecar"
+            : > "$sidecar/knowlet-backend"
+            chmod 755 "$sidecar/knowlet-backend"
           done
 
       - name: cargo check (src-tauri)

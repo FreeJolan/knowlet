@@ -72,6 +72,7 @@ import {
 } from "@/lib/pendingMergeOpen";
 
 import { FrontmatterCorruptedNotice } from "./FrontmatterCorruptedNotice";
+import { OriginChip } from "./OriginChip";
 import { NoteConflictNotice } from "./NoteConflictNotice";
 import { enqueueNoteWrite, isNoteWriteQueued } from "./noteWriteQueue";
 import {
@@ -1352,6 +1353,7 @@ export function NoteView({
             </h1>
           )}
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-3">
+            {note.data.origin && <OriginChip origin={note.data.origin} />}
             {/* Phase 3 Stage 2 — kind chip (knowledge / reference).
              * ADR-0029 §4.5 meta principle: type must be visible on
              * the same screen the user makes save decisions. Click

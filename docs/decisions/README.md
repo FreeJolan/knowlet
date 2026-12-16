@@ -33,6 +33,9 @@
 - [0025 — 快捷操作 vs 工作流:两种叙事 + 共享 runner](./0025-quick-actions-and-workflows.md)
 - [0026 — Command palette:一个对话框 × 两个前缀模式](./0026-command-palette-prefix-mode.md)
 - [0027 — 多设备同步:Google Drive API as remote authority](./0027-sync-via-drive-api.md)
+- [0028 — AI 输出质量机制契约](./0028-ai-quality-mechanism.md)
+- [0029 — knowlet 的认知契约](./0029-cognitive-contract.md)
+- [0030 — 外部 Agent 接入:CLI + Skill](./0030-external-agent-access.md)
 
 历史 / 已不代表当前方向的 ADR 见 [`archive/`](./archive/)。
 

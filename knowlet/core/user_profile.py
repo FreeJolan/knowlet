@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import frontmatter
 import yaml
@@ -26,6 +27,9 @@ import yaml
 from knowlet.core.note import now_iso
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from knowlet.core.backups import BackupStore
 
 PROFILE_FILENAME = "me.md"
 PROFILE_BODY_CHAR_LIMIT = 8000  # ~2000 tokens; truncate beyond this for safety
@@ -163,15 +167,20 @@ def read_profile(profile_path: Path) -> UserProfile | None:
     )
 
 
-def write_profile(profile_path: Path, profile: UserProfile) -> Path:
+def write_profile(
+    profile_path: Path, profile: UserProfile, *, backups: BackupStore | None = None
+) -> Path:
     """Atomically write the profile to disk with 0600 perms.
 
     The profile typically contains personal information, so we keep it
     user-readable only by default — the user's data sovereignty is the
-    project's first principle (see ADR-0002).
+    project's first principle (see ADR-0002). With ``backups``, the
+    previous version is kept first (ADR-0018 §4).
     """
     import os
 
+    if backups is not None and profile_path.exists():
+        backups.backup_before_overwrite("profile", "me", profile_path)
     profile_path.parent.mkdir(parents=True, exist_ok=True)
     profile.updated_at = now_iso()
     profile.path = profile_path

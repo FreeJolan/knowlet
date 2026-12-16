@@ -6,12 +6,14 @@ Config file lives at `<vault>/.knowlet/config.toml`.
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import tomllib  # stdlib (3.11+) — read only
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -113,16 +115,68 @@ class VaultNotFoundError(RuntimeError):
     pass
 
 
-def find_vault(start: Path | None = None) -> Path:
-    """Walk up from start (or CWD) looking for a `.knowlet/` directory.
+VaultSource = Literal["env", "cwd", "desktop"]
 
-    Honors KNOWLET_VAULT env var if set.
+# Path of the desktop app's recent-vault list (``{"version": 1,
+# "vaults": [most recent first]}``). Set by the `knowlet` command the app
+# installs (and by the app's backend). Only then does the CLI fall back
+# to the app's vault: a developer's `uv run knowlet …` outside a vault
+# must not quietly reach the user's real knowledge base.
+DESKTOP_RECENT_VAULTS_ENV = "KNOWLET_DESKTOP_RECENT_VAULTS"
+_DESKTOP_APP_ID = "com.meowjolan.knowlet"
+
+
+@dataclass(frozen=True)
+class VaultLocation:
+    path: Path
+    source: VaultSource
+
+
+def default_desktop_recent_vaults_path() -> Path:
+    return Path.home() / "Library" / "Application Support" / _DESKTOP_APP_ID / "recent-vaults.json"
+
+
+def desktop_recent_vaults_path() -> Path | None:
+    env = os.environ.get(DESKTOP_RECENT_VAULTS_ENV, "").strip()
+    return Path(env).expanduser() if env else None
+
+
+def desktop_recent_vault() -> Path | None:
+    """The vault the desktop app opened most recently, if it still exists.
+
+    External agents run the CLI from their own project directory, where
+    neither ``KNOWLET_VAULT`` nor a ``.knowlet/`` ancestor exists; this
+    lets them reach the vault the user is looking at (ADR-0030 §5)."""
+    path = desktop_recent_vaults_path()
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    vaults = data.get("vaults") if isinstance(data, dict) else None
+    if not isinstance(vaults, list):
+        return None
+    for raw in vaults:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        p = Path(raw).expanduser()
+        if (p / VAULT_MARKER_DIR).is_dir():
+            return p.resolve()
+    return None
+
+
+def locate_vault(start: Path | None = None) -> VaultLocation:
+    """Find the vault to operate on, and say how it was found.
+
+    Order: ``KNOWLET_VAULT`` → walk up from ``start`` (or CWD) looking
+    for ``.knowlet/`` → the desktop app's most recently opened vault.
     """
     env = os.environ.get("KNOWLET_VAULT")
     if env:
         p = Path(env).expanduser().resolve()
         if (p / VAULT_MARKER_DIR).is_dir():
-            return p
+            return VaultLocation(p, "env")
         raise VaultNotFoundError(
             f"KNOWLET_VAULT={env} does not contain a {VAULT_MARKER_DIR}/ directory"
         )
@@ -130,11 +184,19 @@ def find_vault(start: Path | None = None) -> Path:
     cur = (start or Path.cwd()).resolve()
     for candidate in [cur, *cur.parents]:
         if (candidate / VAULT_MARKER_DIR).is_dir():
-            return candidate
+            return VaultLocation(candidate, "cwd")
+    desktop = desktop_recent_vault()
+    if desktop is not None:
+        return VaultLocation(desktop, "desktop")
     raise VaultNotFoundError(
-        f"No {VAULT_MARKER_DIR}/ found in {cur} or any parent. "
-        f"Run `knowlet vault init <path>` first, or set KNOWLET_VAULT."
+        f"No {VAULT_MARKER_DIR}/ found in {cur} or any parent, and the desktop app "
+        "has no recent vault. Run `knowlet vault init <path>` first, or set KNOWLET_VAULT."
     )
+
+
+def find_vault(start: Path | None = None) -> Path:
+    """Path of the vault ``locate_vault`` finds."""
+    return locate_vault(start).path
 
 
 def config_path(vault: Path) -> Path:

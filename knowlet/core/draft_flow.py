@@ -9,6 +9,7 @@ from knowlet.config import KnowletConfig
 from knowlet.core.digest_items import RawInfo, RawInfoStore
 from knowlet.core.drafts import Draft, DraftStore
 from knowlet.core.index import Index
+from knowlet.core.note_ops import stamp_agent_origin
 from knowlet.core.vault import Vault
 
 
@@ -86,14 +87,19 @@ def commit_note_draft(
         raise DraftFlowError("accept or reject the pending diff before commit")
 
     note = draft.to_note()
+    if vault.agent:
+        # ADR-0030 §3 — an external agent committed this without the
+        # user going through it in the app.
+        stamp_agent_origin(note, vault.agent, created=True)
     target_folder = folder.strip().strip("/") if folder is not None else draft.folder
-    path = vault.write_note(note, folder=target_folder)
-    note.path = path
-    index.upsert_note(
-        note,
-        chunk_size=config.retrieval.chunk_size,
-        chunk_overlap=config.retrieval.chunk_overlap,
-    )
+    with vault.batched_events():
+        path = vault.write_note(note, folder=target_folder)
+        note.path = path
+        index.upsert_note(
+            note,
+            chunk_size=config.retrieval.chunk_size,
+            chunk_overlap=config.retrieval.chunk_overlap,
+        )
     drafts.delete(draft.id)
 
     raw_info = None

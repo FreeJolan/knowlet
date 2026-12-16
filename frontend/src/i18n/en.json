@@ -40,7 +40,8 @@
       "sync": "Sync",
       "vault": "Vault",
       "desktop": "Desktop",
-      "advanced": "Advanced"
+      "advanced": "Advanced",
+      "agents": "Agents"
     },
     "appearance": {
       "title": "Appearance",
@@ -616,6 +617,12 @@
       "restoreHint": "Replaces the loaded version in the editor and saves over it. The replaced version stays in the note's backups.",
       "dismiss": "Dismiss",
       "dismissHint": "Discards the kept text."
+    },
+    "origin": {
+      "drafted": "Written by {{agent}}",
+      "revised": "Edited by {{agent}}",
+      "unknownAgent": "an AI agent",
+      "hint": "Written by an external AI agent and not edited by you yet. Edit the title or body and this mark goes away."
     }
   },
   "favorites": {
@@ -1055,5 +1062,40 @@
       "applyStale": "The note changed after this proposal was made, so nothing was applied. Discard it and ask for a new proposal.",
       "applyFailed": "Couldn't apply; the note is unchanged: {{detail}}"
     }
+  },
+  "agentAccess": {
+    "title": "Agents",
+    "blurb": "Let AI agents such as Claude Code, Codex and Antigravity search and organize this knowledge base through the knowlet command.",
+    "cli": {
+      "label": "knowlet command",
+      "installed": "Installed: {{path}}",
+      "notInstalled": "Not installed",
+      "install": "Install knowlet command",
+      "reinstall": "Reinstall",
+      "uninstall": "Uninstall",
+      "outdated": "It points to a different copy of Knowlet. Reinstall to fix.",
+      "foreign": "{{path}} already exists and was not installed by Knowlet, so it was left alone.",
+      "notOnPath": "{{dir}} is not on your terminal's PATH. Run this line in a terminal, then open a new one:",
+      "shadowed": "Your terminal finds another knowlet command first: {{path}}",
+      "desktopOnly": "The knowlet command can only be installed from the desktop app."
+    },
+    "skill": {
+      "label": "Skill",
+      "installed": "Installed",
+      "outdated": "Update available",
+      "notInstalled": "Not installed",
+      "notDetected": "Agent not found on this Mac",
+      "foreign": "Another skill named knowlet is already there",
+      "install": "Install",
+      "update": "Update",
+      "uninstall": "Uninstall"
+    },
+    "tryIt": {
+      "label": "Try it",
+      "prompt": "Search my knowlet for what I noted recently and walk me through three of them"
+    },
+    "copy": "Copy",
+    "copied": "Copied",
+    "failed": "Failed: {{detail}}"
   }
 }

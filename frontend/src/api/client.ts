@@ -83,6 +83,59 @@ export interface HealthInfo {
 
 export const getHealth = (): Promise<HealthInfo> => request("GET", "/api/health");
 
+// ---------- external agents (ADR-0030) ----------
+
+/** Changes whenever notes, folders or drafts change, including writes
+ *  made by the `knowlet` CLI / an AI agent in another process. */
+export const getVaultRevision = (timeoutMs?: number): Promise<{ revision: string }> =>
+  request("GET", "/api/vault/revision", undefined, { timeoutMs });
+
+export interface AgentCliStatus {
+  /** False outside the desktop app (nothing to point the command at). */
+  available: boolean;
+  path: string;
+  bin_dir: string;
+  installed: boolean;
+  managed: boolean;
+  target: string | null;
+  points_to_current: boolean;
+  /** Whether bin_dir is on the PATH of the user's login shell (null = unknown). */
+  on_path: boolean | null;
+  /** Another `knowlet` earlier on the PATH, if any. */
+  shadowed_by: string | null;
+}
+
+export interface AgentSkillTarget {
+  id: string;
+  label: string;
+  path: string;
+  detected: boolean;
+  installed: boolean;
+  managed: boolean;
+  up_to_date: boolean;
+  installed_version: string | null;
+}
+
+export interface AgentAccessStatus {
+  cli: AgentCliStatus;
+  skill_targets: AgentSkillTarget[];
+}
+
+export const getAgentAccess = (): Promise<AgentAccessStatus> =>
+  request("GET", "/api/agent-access");
+
+export const installAgentCli = (): Promise<AgentAccessStatus> =>
+  request("POST", "/api/agent-access/cli/install");
+
+export const uninstallAgentCli = (): Promise<AgentAccessStatus> =>
+  request("POST", "/api/agent-access/cli/uninstall");
+
+export const installAgentSkill = (target: string): Promise<AgentAccessStatus> =>
+  request("POST", `/api/agent-access/skills/${encodeURIComponent(target)}/install`);
+
+export const uninstallAgentSkill = (target: string): Promise<AgentAccessStatus> =>
+  request("POST", `/api/agent-access/skills/${encodeURIComponent(target)}/uninstall`);
+
 // ---------- tree / folders ----------
 
 export const getTree = (): Promise<TreeFolder> => request("GET", "/api/tree");

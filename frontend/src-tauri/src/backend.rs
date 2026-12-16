@@ -27,6 +27,11 @@ pub const BACKEND_BIN_ENV: &str = "KNOWLET_BACKEND_BIN";
 pub const VAULT_ENV: &str = "KNOWLET_VAULT";
 pub const DESKTOP_PARENT_PID_ENV: &str = "KNOWLET_DESKTOP_PARENT_PID";
 pub const DESKTOP_LAUNCH_TOKEN_ENV: &str = "KNOWLET_DESKTOP_LAUNCH_TOKEN";
+/// ADR-0030: the CLI a `knowlet` command installed from Settings → Agents
+/// runs (this app's bundled sidecar), and this app's recent-vault list so
+/// that command follows the vault the app has open.
+pub const DESKTOP_CLI_PATH_ENV: &str = "KNOWLET_DESKTOP_CLI_PATH";
+pub const DESKTOP_RECENT_VAULTS_ENV: &str = "KNOWLET_DESKTOP_RECENT_VAULTS";
 const DESKTOP_BACKEND_STDIO_LOG: &str = "desktop-backend.log";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,6 +652,23 @@ pub fn repo_root_from_manifest() -> Result<PathBuf, String> {
         .map(Path::to_path_buf)
 }
 
+/// Environment that lets the backend set up the `knowlet` command for
+/// external agents. The CLI path is only known when the backend is a
+/// standalone binary (the bundled sidecar), not `uv run …` in dev.
+pub fn agent_cli_env(
+    program: &BackendProgram,
+    recent_vaults: Option<&Path>,
+) -> Vec<(&'static str, OsString)> {
+    let mut env = Vec::new();
+    if program.prefix_args.is_empty() {
+        env.push((DESKTOP_CLI_PATH_ENV, program.executable.clone().into_os_string()));
+    }
+    if let Some(path) = recent_vaults {
+        env.push((DESKTOP_RECENT_VAULTS_ENV, path.as_os_str().to_os_string()));
+    }
+    env
+}
+
 fn spawn_backend(
     program: &BackendProgram,
     vault: &Path,
@@ -654,6 +676,7 @@ fn spawn_backend(
     port: u16,
     log_path: &Path,
     launch_token: &str,
+    recent_vaults: Option<&Path>,
 ) -> Result<Child, String> {
     reset_backend_stdio_log(log_path)?;
     let stdout_log = open_backend_stdio_log(log_path)?;
@@ -666,6 +689,7 @@ fn spawn_backend(
         .env("KNOWLET_FRONTEND_DIST", frontend_dist)
         .env(DESKTOP_PARENT_PID_ENV, std::process::id().to_string())
         .env(DESKTOP_LAUNCH_TOKEN_ENV, launch_token)
+        .envs(agent_cli_env(program, recent_vaults))
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_log))
         .stderr(Stdio::from(stderr_log));
@@ -686,9 +710,10 @@ fn should_retry_backend_start(attempt: usize, exited: bool, log_tail: &str) -> b
 }
 
 /// Starts the backend as the leader of its own process group so the whole
-/// tree can be signalled. The packaged sidecar is a PyInstaller onefile
-/// bootloader that forks the real Python server; signalling only the
-/// bootloader's pid leaves that server running.
+/// tree can be signalled: the universal launcher execs a PyInstaller
+/// bootloader, and whatever child processes the server starts must go
+/// down with it. (Older onefile builds forked the real server from the
+/// bootloader, where signalling one pid left the server running.)
 pub fn configure_backend_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
@@ -775,6 +800,7 @@ impl BackendProcess {
         vault: PathBuf,
         frontend_dist: PathBuf,
         preferred_port: Option<u16>,
+        recent_vaults: Option<&Path>,
     ) -> Result<Self, String> {
         let vault = validate_vault_dir(&vault)?;
         let frontend_dist = validate_frontend_dist(&frontend_dist)?;
@@ -801,6 +827,7 @@ impl BackendProcess {
                 port,
                 &log_path,
                 &launch_token,
+                recent_vaults,
             )?;
             match wait_for_backend_health(
                 &mut child,
@@ -1024,9 +1051,10 @@ fn health_check(port: u16, launch_token: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::fs;
     use std::net::TcpListener;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -1836,6 +1864,35 @@ mod tests {
 
         assert_eq!(program.executable, Path::new("/tmp/knowlet-test-backend"));
         assert!(program.prefix_args.is_empty());
+    }
+
+    #[test]
+    fn agent_cli_env_points_at_the_bundled_sidecar() {
+        let program = super::BackendProgram {
+            executable: PathBuf::from("/Applications/Knowlet.app/Contents/MacOS/knowlet-backend"),
+            prefix_args: Vec::new(),
+        };
+        let env = super::agent_cli_env(&program, Some(Path::new("/cfg/recent-vaults.json")));
+        assert_eq!(
+            env,
+            vec![
+                (
+                    super::DESKTOP_CLI_PATH_ENV,
+                    OsString::from("/Applications/Knowlet.app/Contents/MacOS/knowlet-backend"),
+                ),
+                (super::DESKTOP_RECENT_VAULTS_ENV, OsString::from("/cfg/recent-vaults.json")),
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_cli_env_has_no_cli_path_for_uv_run() {
+        let program = super::BackendProgram {
+            executable: PathBuf::from("uv"),
+            prefix_args: vec!["run".into(), "knowlet".into()],
+        };
+        let env = super::agent_cli_env(&program, None);
+        assert!(env.is_empty());
     }
 
     #[test]

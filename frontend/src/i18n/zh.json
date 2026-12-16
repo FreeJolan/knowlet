@@ -40,7 +40,8 @@
       "sync": "同步",
       "vault": "Vault",
       "desktop": "桌面端",
-      "advanced": "高级"
+      "advanced": "高级",
+      "agents": "Agent 接入"
     },
     "appearance": {
       "title": "外观",
@@ -615,6 +616,12 @@
       "restoreHint": "用你的内容替换编辑器中已载入的版本并保存覆盖；被替换的版本保留在笔记备份中。",
       "dismiss": "关闭",
       "dismissHint": "丢弃保留的内容。"
+    },
+    "origin": {
+      "drafted": "{{agent}} 写入",
+      "revised": "{{agent}} 改过",
+      "unknownAgent": "AI Agent",
+      "hint": "由外部 AI Agent 写入，你还没改过。你编辑标题或正文后标记消失。"
     }
   },
   "favorites": {
@@ -1053,5 +1060,40 @@
       "applyStale": "笔记在生成提案后已被修改，未应用。请拒绝后重新生成提案。",
       "applyFailed": "应用失败，笔记未改动：{{detail}}"
     }
+  },
+  "agentAccess": {
+    "title": "Agent 接入",
+    "blurb": "让 Claude Code、Codex、Antigravity 等 AI Agent 通过 knowlet 命令检索和整理这个知识库。",
+    "cli": {
+      "label": "knowlet 命令",
+      "installed": "已安装：{{path}}",
+      "notInstalled": "还没有安装",
+      "install": "安装 knowlet 命令",
+      "reinstall": "重新安装",
+      "uninstall": "卸载",
+      "outdated": "它指向的不是当前这个 Knowlet，重新安装即可。",
+      "foreign": "{{path}} 已存在，但不是 Knowlet 安装的，没有改动它。",
+      "notOnPath": "{{dir}} 不在终端的 PATH 里。在终端运行这一行，然后重开终端：",
+      "shadowed": "终端会先找到另一个 knowlet 命令：{{path}}",
+      "desktopOnly": "knowlet 命令只能在桌面版里安装。"
+    },
+    "skill": {
+      "label": "Skill",
+      "installed": "已安装",
+      "outdated": "需要更新",
+      "notInstalled": "未安装",
+      "notDetected": "未检测到这个 Agent",
+      "foreign": "已有同名 Skill，不是 Knowlet 安装的",
+      "install": "安装",
+      "update": "更新",
+      "uninstall": "卸载"
+    },
+    "tryIt": {
+      "label": "试一试",
+      "prompt": "在我的 knowlet 里搜一下我最近记的笔记，挑三条讲讲"
+    },
+    "copy": "复制",
+    "copied": "已复制",
+    "failed": "操作失败：{{detail}}"
   }
 }

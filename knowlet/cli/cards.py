@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.markdown import Markdown
@@ -11,7 +11,13 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
 
-from knowlet.cli._common import console, err_console, resolve_vault_or_die
+from knowlet.cli._common import console, resolve_vault_or_die
+from knowlet.cli._output import EXIT_UNUSABLE, JsonOpt, emit, fail, set_json_mode
+from knowlet.cli._serialize import card_json
+
+if TYPE_CHECKING:
+    from knowlet.core.card import Card
+    from knowlet.core.card_store import CardStore
 
 app = typer.Typer(help="Spaced-repetition Cards (scenario C).", no_args_is_help=True)
 
@@ -28,12 +34,14 @@ def cards_new(
         str,
         typer.Option("--type", help="basic | cloze (default basic)."),
     ] = "basic",
+    as_json: JsonOpt = False,
 ) -> None:
     """Create a new spaced-repetition Card. The new card is due immediately."""
     from knowlet.core.card import Card
     from knowlet.core.card_store import CardStore
     from knowlet.core.fsrs_wrap import initial_state
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     store = CardStore(vault.cards_dir)
     parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
@@ -45,20 +53,28 @@ def cards_new(
         fsrs_state=initial_state(),
     )
     path = store.save(card)
-    console.print(f"[green]created[/green] → {escape(str(path))}")
+    if as_json:
+        emit(card_json(card))
+    else:
+        console.print(f"[green]created[/green] → {escape(str(path))}")
 
 
 @app.command("due")
 def cards_due(
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max rows.")] = 20,
+    as_json: JsonOpt = False,
 ) -> None:
     """List Cards that are due now."""
     from knowlet.core.card import parse_due
     from knowlet.core.card_store import CardStore
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     store = CardStore(vault.cards_dir)
     due = store.list_due(limit=limit)
+    if as_json:
+        emit([card_json(c) for c in due])
+        return
     if not due:
         console.print("[dim]nothing due — create cards or come back later[/dim]")
         return
@@ -135,24 +151,65 @@ def run_cards_review(limit: int = 20) -> None:
     console.print("\n[green]done[/green]")
 
 
+def _find_card(store: CardStore, card_id: str) -> Card:
+    card = store.get(card_id)
+    if card is not None:
+        return card
+    matches = [c for c in store.list_cards() if c.id.startswith(card_id)]
+    if not matches:
+        fail("not_found", f"card not found: {card_id}")
+    if len(matches) > 1:
+        fail(
+            "ambiguous_id",
+            f"card id prefix {card_id!r} matches {len(matches)} cards; pass a longer id",
+            exit_code=EXIT_UNUSABLE,
+            candidates=[{"id": c.id, "front": c.front[:60]} for c in matches],
+        )
+    return matches[0]
+
+
+@app.command("rate")
+def cards_rate(
+    card_id: Annotated[str, typer.Argument(help="Card ULID (full or 8-char prefix).")],
+    rating: Annotated[str, typer.Argument(help="again | hard | good | easy (or 1-4).")],
+    as_json: JsonOpt = False,
+) -> None:
+    """Record one review of a Card without the interactive session."""
+    from knowlet.core.card import parse_due
+    from knowlet.core.card_store import CardStore
+    from knowlet.core.fsrs_wrap import parse_rating, schedule_next
+
+    set_json_mode(as_json)
+    try:
+        parsed = parse_rating(rating)
+    except ValueError as exc:
+        fail("invalid_input", str(exc))
+    vault = resolve_vault_or_die()
+    store = CardStore(vault.cards_dir)
+    card = _find_card(store, card_id)
+    schedule_next(card, int(parsed))
+    store.save(card)
+    if as_json:
+        emit(card_json(card))
+    else:
+        console.print(f"[dim]next due: {parse_due(card).strftime('%Y-%m-%d %H:%M')}[/dim]")
+
+
 @app.command("show")
 def cards_show(
     card_id: Annotated[str, typer.Argument(help="Card ULID (full or 8-char prefix).")],
+    as_json: JsonOpt = False,
 ) -> None:
     """Print a single Card's content."""
     from knowlet.core.card_store import CardStore
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     store = CardStore(vault.cards_dir)
-    card = store.get(card_id)
-    if card is None:
-        for c in store.list_cards():
-            if c.id.startswith(card_id):
-                card = c
-                break
-    if card is None:
-        err_console.print(f"[red]card not found:[/red] {escape(card_id)}")
-        raise typer.Exit(code=1)
+    card = _find_card(store, card_id)
+    if as_json:
+        emit(card_json(card))
+        return
     console.print(Panel(Markdown(card.front), title="front"))
     console.print(Panel(Markdown(card.back), title="back"))
     console.print(
