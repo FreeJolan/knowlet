@@ -85,26 +85,27 @@ P16 冷启动 — 通过安装的命令调用,单次 < 1.5 s(onefile 实测 3.8�
 ### 路径 × 测试(E.1)
 
 ```
-P1  tests/test_agent_cli.py:95, :101, :124
+P1  tests/test_agent_cli.py:95, :101, :124, :644
 P2  tests/test_agent_cli.py:137, :150, :155
 P3  tests/test_agent_cli.py:163, :172, :177, :540, :555
 P4  tests/test_agent_cli.py:193, :226, :234, :242, :250
-P5  tests/test_agent_cli.py:262, :279, :289, :306, :321, :333, :341
+P5  tests/test_agent_cli.py:262, :279, :289, :306, :321, :333, :341, :580, :595
 P6  tests/test_agent_cli.py:350, :360, :365, :373
-P7  tests/test_agent_cli.py:389, :396, :412, :427
+P7  tests/test_agent_cli.py:389, :396, :412, :427, :626, :673
 P8  tests/test_agent_cli.py:439, :462
-P9  tests/test_agent_cli.py:472, :482
-P10 tests/test_agent_cli.py:495
-P11 tests/test_agent_access.py:49, :60, :82, :91
-P12 tests/test_agent_access.py:117, :145, :154, :238, :263
-    frontend/scripts/e2e/agent-access.mjs:216, :251, :284
-P13 tests/test_agent_access.py:238
-    frontend/scripts/e2e/agent-access.mjs:236, :262
-P14 tests/test_agent_access.py:192, :203
-    frontend/scripts/e2e/agent-access.mjs:82, :109, :137
-P15 tests/test_agent_access.py:216
-    frontend/scripts/e2e/agent-access.mjs:99, :124
+P9  tests/test_agent_cli.py:472, :482, :662
+P10 tests/test_agent_cli.py:495, :635
+P11 tests/test_agent_access.py:47, :58, :80, :89, :295
+P12 tests/test_agent_access.py:115, :143, :152, :261, :286
+    frontend/scripts/e2e/agent-access.mjs:227, :262, :295
+P13 tests/test_agent_access.py:261
+    frontend/scripts/e2e/agent-access.mjs:247, :273
+P14 tests/test_agent_access.py:201, :214, :230
+    frontend/scripts/e2e/agent-access.mjs:82, :120, :148
+P15 tests/test_agent_access.py:239
+    frontend/scripts/e2e/agent-access.mjs:110, :135
 P16 实测(打包后的 onedir CLI):真实 vault 副本上每条命令 0.33-0.45 s;测试版 App 在虚拟机里装好的 `knowlet` 命令 0.37 s
+JSON 契约兜底 tests/test_agent_cli.py:606, :614
 App 后端 tests/test_agent_cli.py:520(`knowlet web` 永远以用户身份写入)
 ```
 
