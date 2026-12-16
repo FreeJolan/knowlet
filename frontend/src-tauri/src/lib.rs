@@ -502,7 +502,7 @@ pub fn run() {
                     .map_err(|err| format!("failed to resolve current executable: {err}"))?;
                 let dev_frontend_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
                 let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
-                BackendProcess::start(vault, frontend_dist, preferred_port)
+                BackendProcess::start(vault, frontend_dist, preferred_port, Some(&recent_vaults_path))
             });
             match startup_window {
                 StartupWindow::Main(backend) => {
@@ -990,6 +990,7 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
     let frontend_dist = resolve_frontend_dist(&current_exe, &dev_frontend_dist)?;
     let port_path = backend_port_path(app).ok();
     let preferred_port = port_path.as_deref().and_then(load_preferred_port);
+    let recent_vaults = recent_vaults_path(app).ok();
     announce_vault_switch(app, &vault, current_vault.is_some());
 
     // Taken out of the state (and stopped by swap_backend) outside the state
@@ -1007,7 +1008,14 @@ fn switch_to_vault(app: &tauri::AppHandle, vault: PathBuf) -> Result<DesktopStat
         }),
         &vault,
         |mut previous| previous.stop(),
-        |vault| BackendProcess::start(vault.to_path_buf(), frontend_dist.clone(), preferred_port),
+        |vault| {
+            BackendProcess::start(
+                vault.to_path_buf(),
+                frontend_dist.clone(),
+                preferred_port,
+                recent_vaults.as_deref(),
+            )
+        },
     );
 
     match swap {

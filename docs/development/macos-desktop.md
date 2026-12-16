@@ -77,8 +77,13 @@ PyInstaller backend sidecars for both Apple Silicon and Intel Macs.
     orphan sidecars after force-kill or crash cases.
 - Bundle contents:
   - `Contents/MacOS/knowlet-backend` is a small universal launcher.
-  - `Contents/Resources/knowlet-sidecars/` contains the real `arm64` and
-    `x86_64` PyInstaller backend binaries.
+  - `Contents/Resources/knowlet-sidecars/knowlet-backend-<arch>/` holds the
+    real `arm64` and `x86_64` backends, each a PyInstaller onedir folder (the
+    `knowlet-backend` executable plus `_internal/`). onedir, not onefile: a
+    onefile binary unpacks itself on every run, which made each launch and
+    each `knowlet` CLI call take 4-6 s instead of ~0.3 s.
+  - The same launcher is what Settings → Agents installs as the `knowlet`
+    command (`~/.local/bin/knowlet`, a small script that execs it).
   - `Contents/Resources/frontend-dist/` contains the production web assets.
 - LLM credentials and endpoints are still user/vault configuration. The app
   does not bundle `cliproxyapi`, API keys, or model credentials.
@@ -114,7 +119,14 @@ The backend sidecar build intentionally uses fresh thin Python environments and
 `PyInstaller==6.20.0`, not the development virtualenv. Optional local-ML stacks
 such as `torch`, `transformers`, `scipy`, and `sklearn` are explicitly excluded.
 `sqlite_vec` binaries are explicitly collected because the web server needs
-`vec0.dylib` at runtime.
+`vec0.dylib` at runtime, and the agent Skill files
+(`knowlet/core/agent_skill/`) are collected as package data.
+
+Every Mach-O file inside the onedir sidecars is signed with the hardened
+runtime by `scripts/desktop/sign-sidecars.sh` before the app itself is signed.
+
+For a local arm64-only test build, set `KNOWLET_SIDECAR_ARCHES=aarch64`; the
+Intel sidecar folder is left empty (never ship such a build).
 
 ## Verification commands
 

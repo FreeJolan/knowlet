@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TAURI="$ROOT/frontend/src-tauri"
 BIN_DIR="$TAURI/binaries"
+# PyInstaller onedir output per architecture (a folder, shipped as an app
+# resource). onedir instead of onefile: a onefile binary unpacks itself into
+# a temp dir on every run, which cost 4-6 s per `knowlet` call and per app
+# launch; onedir starts in ~0.3 s (ADR-0030 §5).
+SIDECAR_DIR="$BIN_DIR/sidecars"
+# Local / VM test builds can skip the Intel sidecar: KNOWLET_SIDECAR_ARCHES=aarch64.
+SIDECAR_ARCHES="${KNOWLET_SIDECAR_ARCHES:-aarch64 x86_64}"
 BUILD_ROOT="${KNOWLET_SIDECAR_BUILD_ROOT:-$TAURI/target/sidecars}"
 PYINSTALLER_VERSION="6.20.0"
 CRYPTOGRAPHY_VERSION="48.0.0"
@@ -12,7 +19,11 @@ export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
 export LC_CTYPE="en_US.UTF-8"
 
-mkdir -p "$BIN_DIR" "$BUILD_ROOT"
+mkdir -p "$BIN_DIR" "$SIDECAR_DIR" "$BUILD_ROOT"
+# tauri-build copies resources into target/<profile>/knowlet-sidecars/. A
+# target dir from before the onedir switch holds each sidecar there as a
+# file, which blocks creating the folder ("Not a directory").
+rm -rf "$TAURI"/target/*/knowlet-sidecars "$TAURI"/target/*/*/knowlet-sidecars
 
 # Runtime dependencies come from uv.lock, the same versions CI tests against,
 # never from a fresh PyPI resolution of pyproject's '>=' lower bounds. The lock
@@ -49,7 +60,7 @@ build_one() {
   local dist="$BUILD_ROOT/dist-$label"
   local work="$BUILD_ROOT/build-$label"
   local spec="$BUILD_ROOT/spec-$label"
-  local output="$BIN_DIR/knowlet-backend-$target_triple"
+  local output="$SIDECAR_DIR/knowlet-backend-$target_triple"
 
   rm -rf "$venv" "$dist" "$work" "$spec"
   uv venv "$venv" --python "$python_request"
@@ -71,9 +82,11 @@ build_one() {
     cd "$ROOT"
     "${python_cmd[@]}" -m PyInstaller \
       --clean \
-      --onefile \
+      --onedir \
+      --noconfirm \
       --name knowlet-backend \
       --collect-binaries sqlite_vec \
+      --collect-data knowlet.core.agent_skill \
       --exclude-module sentence_transformers \
       --exclude-module torch \
       --exclude-module transformers \
@@ -85,13 +98,31 @@ build_one() {
       knowlet/__main__.py
   )
 
-  cp "$dist/knowlet-backend" "$output"
-  chmod 755 "$output"
-  file "$output"
+  rm -rf "$output"
+  # ditto keeps symlinks and extended attributes as PyInstaller wrote them.
+  ditto "$dist/knowlet-backend" "$output"
+  chmod 755 "$output/knowlet-backend"
+  file "$output/knowlet-backend"
 }
 
-build_one "aarch64" "aarch64-apple-darwin" "cpython-3.12.13-macos-aarch64-none"
-build_one "x86_64" "x86_64-apple-darwin" "cpython-3.12.13-macos-x86_64-none" arch -x86_64
+placeholder_sidecar() {
+  local target_triple="$1"
+  local output="$SIDECAR_DIR/knowlet-backend-$target_triple"
+  echo "warning: skipping the $target_triple sidecar (KNOWLET_SIDECAR_ARCHES); test builds only" >&2
+  rm -rf "$output"
+  mkdir -p "$output"
+}
+
+if [[ " $SIDECAR_ARCHES " == *" aarch64 "* ]]; then
+  build_one "aarch64" "aarch64-apple-darwin" "cpython-3.12.13-macos-aarch64-none"
+else
+  placeholder_sidecar "aarch64-apple-darwin"
+fi
+if [[ " $SIDECAR_ARCHES " == *" x86_64 "* ]]; then
+  build_one "x86_64" "x86_64-apple-darwin" "cpython-3.12.13-macos-x86_64-none" arch -x86_64
+else
+  placeholder_sidecar "x86_64-apple-darwin"
+fi
 
 UNIVERSAL_OUTPUT="$BIN_DIR/knowlet-backend-universal-apple-darwin"
 LAUNCHER_SRC="$BUILD_ROOT/knowlet-backend-launcher.c"
@@ -160,12 +191,14 @@ int main(int argc, char **argv) {
   strcpy(dir_buffer, exe_path);
   char *exe_dir = dirname(dir_buffer);
 
+  /* In the app bundle: Contents/Resources/knowlet-sidecars/<name>/.
+     Next to the launcher in binaries/: sidecars/<name>/ (build checks). */
   char candidate[PATH_MAX];
-  if (snprintf(candidate, sizeof(candidate), "%s/%s", exe_dir, name) < (int)sizeof(candidate)) {
+  if (snprintf(candidate, sizeof(candidate), "%s/../Resources/knowlet-sidecars/%s/knowlet-backend", exe_dir, name) < (int)sizeof(candidate)) {
     exec_backend(candidate, argc, argv);
   }
 
-  if (snprintf(candidate, sizeof(candidate), "%s/../Resources/knowlet-sidecars/%s", exe_dir, name) < (int)sizeof(candidate)) {
+  if (snprintf(candidate, sizeof(candidate), "%s/sidecars/%s/knowlet-backend", exe_dir, name) < (int)sizeof(candidate)) {
     exec_backend(candidate, argc, argv);
   }
 
@@ -183,5 +216,15 @@ clang \
   -o "$UNIVERSAL_OUTPUT"
 chmod 755 "$UNIVERSAL_OUTPUT"
 file "$UNIVERSAL_OUTPUT"
-"$UNIVERSAL_OUTPUT" --version
-arch -x86_64 "$UNIVERSAL_OUTPUT" --version
+# Single-architecture builds (`tauri build --target <arch>`, debug / VM test
+# builds) look up the external binary under their own triple. The launcher
+# is universal, so it serves those too.
+for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+  cp "$UNIVERSAL_OUTPUT" "$BIN_DIR/knowlet-backend-$triple"
+done
+if [[ " $SIDECAR_ARCHES " == *" aarch64 "* ]]; then
+  "$UNIVERSAL_OUTPUT" --version
+fi
+if [[ " $SIDECAR_ARCHES " == *" x86_64 "* ]]; then
+  arch -x86_64 "$UNIVERSAL_OUTPUT" --version
+fi

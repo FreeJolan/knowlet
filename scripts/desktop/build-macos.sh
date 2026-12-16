@@ -39,17 +39,18 @@ cd "$FRONTEND"
   npx tauri build --target universal-apple-darwin --bundles app
 )
 
+SIDECARS="$APP/Contents/Resources/knowlet-sidecars"
 test -x "$APP/Contents/MacOS/knowlet-backend"
 test -f "$APP/Contents/Resources/frontend-dist/index.html"
-test -x "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-aarch64-apple-darwin"
-test -x "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
+test -x "$SIDECARS/knowlet-backend-aarch64-apple-darwin/knowlet-backend"
+test -x "$SIDECARS/knowlet-backend-x86_64-apple-darwin/knowlet-backend"
 file "$APP/Contents/MacOS/knowlet-backend"
-file "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-aarch64-apple-darwin"
-file "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
-codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGNING_IDENTITY" \
-  "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-aarch64-apple-darwin"
-codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGNING_IDENTITY" \
-  "$APP/Contents/Resources/knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
+file "$SIDECARS/knowlet-backend-aarch64-apple-darwin/knowlet-backend"
+file "$SIDECARS/knowlet-backend-x86_64-apple-darwin/knowlet-backend"
+# The onedir sidecars hold many Mach-O files (the Python runtime, extension
+# modules, bundled dylibs). Notarization needs every one signed with the
+# hardened runtime: libraries first, each sidecar's executable last.
+"$ROOT/scripts/desktop/sign-sidecars.sh" "$SIDECARS" "$SIGNING_IDENTITY" "$ENTITLEMENTS"
 codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
   "$APP/Contents/MacOS/knowlet-backend"
 codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \

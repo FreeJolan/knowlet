@@ -31,8 +31,8 @@
     ],
     "resources": {
       "../dist": "frontend-dist",
-      "binaries/knowlet-backend-aarch64-apple-darwin": "knowlet-sidecars/knowlet-backend-aarch64-apple-darwin",
-      "binaries/knowlet-backend-x86_64-apple-darwin": "knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
+      "binaries/sidecars/knowlet-backend-aarch64-apple-darwin": "knowlet-sidecars/knowlet-backend-aarch64-apple-darwin",
+      "binaries/sidecars/knowlet-backend-x86_64-apple-darwin": "knowlet-sidecars/knowlet-backend-x86_64-apple-darwin"
     },
     "macOS": {
       "minimumSystemVersion": "13.0",
