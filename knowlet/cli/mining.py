@@ -55,6 +55,15 @@ def exit_on_ambiguous_id() -> Iterator[None]:
     try:
         yield
     except AMBIGUOUS_ID_ERRORS as exc:
+        from knowlet.cli._output import EXIT_UNUSABLE, fail, json_mode
+
+        if json_mode():
+            fail(
+                "ambiguous_id",
+                str(exc),
+                exit_code=EXIT_UNUSABLE,
+                candidates=list(getattr(exc, "candidates", [])),
+            )
         print_ambiguous_id(exc)
         raise typer.Exit(code=2) from exc
 

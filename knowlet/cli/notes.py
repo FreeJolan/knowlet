@@ -1,9 +1,10 @@
-"""`knowlet notes` — Note file ops (delete / restore + Phase 1 A folder ops).
+"""`knowlet notes` — read, write and organize Notes.
 
-`knowlet ls` (top-level) and the chat REPL `:ls` slash already cover
-listing. This sub-app adds the destructive + organizational operations
-that the React UI mirrors over `/api/folders`, `/api/trash`, and
-`/api/notes/{id}/move` (per ADR-0008 CLI/UI parity discipline).
+Reading / writing single notes (`show` / `new` / `update`) goes through
+``knowlet.core.note_ops``, the same functions the web UI uses. Folder
+and trash operations mirror `/api/folders`, `/api/trash` and
+`/api/notes/{id}/move` (ADR-0008). Every command takes ``--json`` for
+external agents (ADR-0030).
 """
 
 from __future__ import annotations
@@ -12,24 +13,40 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
-from rich.prompt import Confirm
 
 from knowlet.cli._common import (
+    AgentOpt,
     console,
-    err_console,
     load_config_or_default,
     make_index,
     resolve_vault_or_die,
 )
+from knowlet.cli._output import (
+    EXIT_UNUSABLE,
+    JsonOpt,
+    confirm_or_fail,
+    emit,
+    fail,
+    set_json_mode,
+)
+from knowlet.cli._serialize import note_errors, note_json, read_text_arg
 from knowlet.cli._sync_marks import mark_deleted, mark_dirty, mark_purged, mark_restored
 from knowlet.core.backlinks import find_backlinks
 from knowlet.core.index import Index
-from knowlet.core.note import Note
+from knowlet.core.note import NOTE_KINDS, Note
+from knowlet.core.note_ops import (
+    create_note,
+    list_folders,
+    load_note,
+    resolve_note_meta,
+    update_note,
+)
 from knowlet.core.vault import Vault
 
-app = typer.Typer(help="Note operations (delete / restore).", no_args_is_help=True)
+app = typer.Typer(help="Read, write and organize Notes.", no_args_is_help=True)
 
 
 def _resolve_note_meta(idx: Index, note_id: str) -> dict[str, Any]:
@@ -39,30 +56,190 @@ def _resolve_note_meta(idx: Index, note_id: str) -> dict[str, Any]:
     on to trash / move whatever this returns, and list views only show
     8-char prefixes, which collide for notes created in the same second.
     """
-    needle = note_id.strip()
-    if not needle:
-        err_console.print("[red]note id is empty[/red]")
-        raise typer.Exit(code=1)
-    meta = idx.get_note_meta(needle)
-    if meta is not None:
-        return meta
-    matches = [row for row in idx.list_notes(limit=None) if row["id"].startswith(needle)]
-    if not matches:
-        err_console.print(f"[red]note not found:[/red] {escape(needle)}")
-        raise typer.Exit(code=1)
-    if len(matches) > 1:
-        err_console.print(
-            f"[red]ambiguous prefix {escape(repr(needle))} matches {len(matches)} notes; "
-            "pass a longer id:[/red]"
-        )
-        for row in sorted(matches, key=lambda r: r["id"]):
-            err_console.print(f"  · {row['id']}  {escape(row.get('title') or '')}")
-        raise typer.Exit(code=2)
-    resolved = idx.get_note_meta(matches[0]["id"])
-    if resolved is None:
-        err_console.print(f"[red]note not found:[/red] {escape(needle)}")
-        raise typer.Exit(code=1)
-    return resolved
+    with note_errors():
+        return resolve_note_meta(idx, note_id)
+
+
+def _check_kind(kind: str | None) -> None:
+    if kind is not None and kind not in NOTE_KINDS:
+        fail("invalid_input", f"invalid kind {kind!r} (must be one of {', '.join(NOTE_KINDS)})")
+
+
+def _print_note(vault: Vault, note: Note) -> None:
+    meta = [f"id: {note.id}", f"folder: {vault.folder_of(note.path) if note.path else ''}"]
+    if note.tags:
+        meta.append("tags: " + ", ".join(note.tags))
+    meta.append(f"updated: {note.updated_at}")
+    console.print(Panel(Markdown(note.body or ""), title=escape(note.title)))
+    console.print(f"[dim]{escape('  ·  '.join(meta))}[/dim]")
+
+
+@app.command("show")
+def notes_show(
+    note_id: Annotated[str, typer.Argument(help="Note id (or unique prefix).")],
+    as_json: JsonOpt = False,
+) -> None:
+    """Print one Note (title, metadata, body)."""
+    set_json_mode(as_json)
+    vault = resolve_vault_or_die()
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        with note_errors():
+            meta = resolve_note_meta(idx, note_id)
+            note = load_note(vault, idx, meta["id"])
+    finally:
+        idx.close()
+    if as_json:
+        emit(note_json(vault, note))
+    else:
+        _print_note(vault, note)
+
+
+@app.command("new")
+def notes_new(
+    title: Annotated[str, typer.Option("--title", "-t", help="Note title.")],
+    body: Annotated[str | None, typer.Option("--body", help="Note body (Markdown).")] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("--body-file", help="Read the body from a file ('-' = stdin)."),
+    ] = None,
+    folder: Annotated[
+        str, typer.Option("--folder", help="Folder under notes/ (created if missing).")
+    ] = "",
+    tag: Annotated[list[str] | None, typer.Option("--tag", help="Tag (repeatable).")] = None,
+    kind: Annotated[
+        str | None, typer.Option("--kind", help="knowledge (default) or reference.")
+    ] = None,
+    template: Annotated[
+        str | None, typer.Option("--template", help="Template id to pre-fill the body.")
+    ] = None,
+    source: Annotated[
+        str | None, typer.Option("--source", help="Where the content came from (URL…).")
+    ] = None,
+    agent: AgentOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Create a Note. It is indexed right away (searchable immediately)."""
+    set_json_mode(as_json)
+    _check_kind(kind)
+    text = read_text_arg(body, body_file, what="body") or ""
+    vault = resolve_vault_or_die(agent=agent)
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        with note_errors():
+            note = create_note(
+                vault,
+                idx,
+                cfg,
+                title=title,
+                body=text,
+                tags=[t.strip() for t in (tag or []) if t.strip()],
+                folder=folder.strip().strip("/") or None,
+                kind=kind,  # type: ignore[arg-type]
+                template_id=template,
+                source=source,
+            )
+    finally:
+        idx.close()
+    mark_dirty(vault.root, [note.id])
+    if as_json:
+        emit(note_json(vault, note))
+    else:
+        console.print(f"[green]created[/green] {note.id} → {escape(str(note.path))}")
+
+
+@app.command("update")
+def notes_update(
+    note_id: Annotated[str, typer.Argument(help="Note id (or unique prefix).")],
+    title: Annotated[str | None, typer.Option("--title", "-t", help="New title.")] = None,
+    body: Annotated[
+        str | None, typer.Option("--body", help="Replace the body with this text.")
+    ] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("--body-file", help="Replace the body from a file ('-' = stdin)."),
+    ] = None,
+    append: Annotated[
+        str | None, typer.Option("--append", help="Append this text as a new paragraph.")
+    ] = None,
+    append_file: Annotated[
+        str | None,
+        typer.Option("--append-file", help="Append text from a file ('-' = stdin)."),
+    ] = None,
+    tag: Annotated[
+        list[str] | None, typer.Option("--tag", help="Replace all tags (repeatable).")
+    ] = None,
+    add_tag: Annotated[
+        list[str] | None, typer.Option("--add-tag", help="Add a tag (repeatable).")
+    ] = None,
+    remove_tag: Annotated[
+        list[str] | None, typer.Option("--remove-tag", help="Remove a tag (repeatable).")
+    ] = None,
+    base_updated_at: Annotated[
+        str | None,
+        typer.Option(
+            "--base-updated-at",
+            help="updated_at of the copy you read; refuse to write if the note changed since.",
+        ),
+    ] = None,
+    agent: AgentOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Edit a Note: replace or append to the body, retitle, retag.
+
+    The previous version is backed up before it is overwritten."""
+    set_json_mode(as_json)
+    new_body = read_text_arg(body, body_file, what="body")
+    addition = read_text_arg(append, append_file, what="append")
+    vault = resolve_vault_or_die(agent=agent)
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        with note_errors():
+            meta = resolve_note_meta(idx, note_id)
+            note = update_note(
+                vault,
+                idx,
+                cfg,
+                meta["id"],
+                title=title,
+                body=new_body,
+                append=addition,
+                tags=[t.strip() for t in tag if t.strip()] if tag is not None else None,
+                add_tags=[t.strip() for t in (add_tag or []) if t.strip()],
+                remove_tags=[t.strip() for t in (remove_tag or []) if t.strip()],
+                base_updated_at=base_updated_at,
+            )
+    finally:
+        idx.close()
+    mark_dirty(vault.root, [note.id])
+    if as_json:
+        emit(note_json(vault, note))
+    else:
+        console.print(f"[green]updated[/green] {note.id} → {escape(str(note.path))}")
+
+
+@app.command("folders")
+def notes_folders(as_json: JsonOpt = False) -> None:
+    """List folders under notes/ with how many notes each holds directly."""
+    set_json_mode(as_json)
+    vault = resolve_vault_or_die()
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        folders = list_folders(vault, idx)
+    finally:
+        idx.close()
+    if as_json:
+        emit([{"path": f.path, "note_count": f.note_count} for f in folders])
+        return
+    if not folders:
+        console.print("[dim]no folders yet[/dim]")
+        return
+    for f in folders:
+        console.print(f"{escape(f.path)}  [dim]{f.note_count}[/dim]")
 
 
 def _index_ids_by_path_under(vault: Vault, idx: Index, folder: Path) -> dict[Path, str]:
@@ -130,8 +307,10 @@ def notes_delete(
         bool,
         typer.Option("--yes", "-y", help="Skip the confirmation prompt."),
     ] = False,
+    as_json: JsonOpt = False,
 ) -> None:
     """Soft-delete a Note (move to `notes/.trash/`). Recoverable with `notes restore`."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
@@ -139,7 +318,7 @@ def notes_delete(
         meta = _resolve_note_meta(idx, note_id)
 
         title = meta.get("title", "(untitled)")
-        if not yes:
+        if not yes and not as_json:
             console.print(
                 Panel.fit(
                     f"[bold]{escape(str(title))}[/bold]\n\n"
@@ -148,9 +327,9 @@ def notes_delete(
                     title="confirm delete",
                 )
             )
-            if not Confirm.ask("move to .trash?", default=False):
-                console.print("[dim]cancelled[/dim]")
-                return
+        if not confirm_or_fail("move to .trash?", yes=yes):
+            console.print("[dim]cancelled[/dim]")
+            return
 
         # Mirrors DELETE /api/notes/{id}: a file moved or removed outside
         # knowlet is found by id, and the stale index row goes either way.
@@ -169,7 +348,15 @@ def notes_delete(
                 trashed = None
         idx.delete_note(meta["id"])
         mark_deleted(vault.root, [meta["id"]])
-        if trashed is None:
+        if as_json:
+            emit(
+                {
+                    "id": meta["id"],
+                    "title": title,
+                    "trash_name": trashed.name if trashed is not None else None,
+                }
+            )
+        elif trashed is None:
             console.print(
                 f"[yellow]already missing on disk[/yellow]; removed {escape(meta['id'])} "
                 "from the index"
@@ -188,43 +375,62 @@ def notes_restore(
             help="Trashed file name (e.g. '01HX....md') or 8-char id prefix.",
         ),
     ],
+    as_json: JsonOpt = False,
 ) -> None:
-    """Restore a Note from `notes/.trash/` back to `notes/`."""
+    """Restore a Note from `notes/.trash/` back to `notes/` (and re-index it)."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     # Find matching trashed file
     candidates = [
         p for p in vault.iter_trashed_paths() if p.stem.startswith(name) or p.name == name
     ]
     if not candidates:
-        err_console.print(f"[red]no trashed note matches:[/red] {escape(name)}")
-        raise typer.Exit(code=1)
+        fail("not_found", f"no trashed note matches: {name}")
     if len(candidates) > 1:
-        err_console.print(
-            f"[red]ambiguous prefix {escape(repr(name))} matches {len(candidates)} files:[/red]"
+        names = [p.name for p in candidates]
+        fail(
+            "ambiguous_id",
+            f"{name!r} matches {len(candidates)} trashed files",
+            exit_code=EXIT_UNUSABLE,
+            candidates=names,
+            human=f"[red]ambiguous prefix {escape(repr(name))} matches "
+            f"{len(candidates)} files:[/red]\n" + "\n".join(f"  · {escape(n)}" for n in names),
         )
-        for p in candidates:
-            err_console.print(f"  · {escape(p.name)}")
-        raise typer.Exit(code=2)
 
     try:
         target = vault.restore_note(candidates[0])
     except FileExistsError as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(code=1) from exc
-    restored = Note.from_file(target)
+        fail("conflict", str(exc))
+    restored = vault.read_note(target)
     restored_id = restored.id if restored.frontmatter_status == "valid" else target.stem
+    cfg = load_config_or_default(vault)
+    idx = make_index(vault, cfg)
+    try:
+        idx.upsert_note(
+            restored,
+            chunk_size=cfg.retrieval.chunk_size,
+            chunk_overlap=cfg.retrieval.chunk_overlap,
+        )
+    finally:
+        idx.close()
     mark_restored(vault.root, [restored_id])
-    console.print(f"[green]restored[/green] → {escape(str(target))}")
-    console.print("[dim]hint: run `knowlet reindex` so the index picks the file back up.[/dim]")
+    if as_json:
+        emit(note_json(vault, restored) | {"id": restored_id})
+    else:
+        console.print(f"[green]restored[/green] → {escape(str(target))}")
 
 
 @app.command("trash")
-def notes_trash() -> None:
-    """List Notes currently in `.trash/` (recoverable)."""
+def notes_trash(as_json: JsonOpt = False) -> None:
+    """List Notes currently in `.trash/` (recoverable), newest first."""
     from rich.table import Table
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     paths = sorted(vault.iter_trashed_paths(), key=lambda p: p.stat().st_mtime, reverse=True)
+    if as_json:
+        emit([_trash_entry_json(p) for p in paths])
+        return
     if not paths:
         console.print("[dim].trash/ is empty.[/dim]")
         return
@@ -244,6 +450,27 @@ def notes_trash() -> None:
     console.print(table)
 
 
+def _trash_entry_json(path: Path) -> dict[str, Any]:
+    import datetime
+
+    st = path.stat()
+    try:
+        note: Note | None = Note.from_file(path)
+    except (OSError, ValueError):
+        note = None
+    valid = note is not None and note.frontmatter_status == "valid"
+    return {
+        "name": path.name,
+        "id": note.id if valid and note is not None else path.stem,
+        "title": note.title if note is not None else "",
+        "trashed_from": note.trashed_from if note is not None else None,
+        "size": st.st_size,
+        "trashed_at": datetime.datetime.fromtimestamp(st.st_mtime, datetime.UTC).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+    }
+
+
 @app.command("purge")
 def notes_purge(
     name: Annotated[
@@ -254,18 +481,19 @@ def notes_purge(
         bool,
         typer.Option("--yes", "-y", help="Skip the confirmation prompt."),
     ] = False,
+    as_json: JsonOpt = False,
 ) -> None:
     """Permanently delete one entry from `.trash/` (irreversible)."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     target = vault.trash_dir / name
     if not target.exists():
-        err_console.print(f"[red]not in .trash/:[/red] {escape(name)}")
-        raise typer.Exit(code=1)
-    if not yes:
+        fail("not_found", f"not in .trash/: {name}")
+    if not yes and not as_json:
         console.print(f"[bold red]permanent delete:[/bold red] {escape(str(target))}")
-        if not Confirm.ask("really purge?", default=False):
-            console.print("[dim]cancelled[/dim]")
-            return
+    if not confirm_or_fail("really purge?", yes=yes):
+        console.print("[dim]cancelled[/dim]")
+        return
     # Read the id before the file goes so the Drive copy is deleted for
     # good, not just trashed (what DELETE /api/trash/{name} does).
     try:
@@ -275,11 +503,13 @@ def notes_purge(
     try:
         vault.purge_trashed(name)
     except (ValueError, FileNotFoundError) as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(code=2) from exc
+        fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
     if purged is not None:
         mark_purged(vault.root, [purged.id])
-    console.print(f"[red]purged[/red] {escape(name)}")
+    if as_json:
+        emit({"purged": name})
+    else:
+        console.print(f"[red]purged[/red] {escape(name)}")
 
 
 @app.command("mkdir")
@@ -288,15 +518,26 @@ def notes_mkdir(
         str,
         typer.Argument(help="Forward-slash path under notes/, e.g. 'projects/knowlet'."),
     ],
+    as_json: JsonOpt = False,
 ) -> None:
     """Create a folder under `notes/` (idempotent)."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     try:
         target = vault.mkdir_folder(folder)
     except ValueError as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(code=2) from exc
-    console.print(f"[green]created[/green] → {escape(str(target))}")
+        fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+    if as_json:
+        emit({"path": _rel(vault, target)})
+    else:
+        console.print(f"[green]created[/green] → {escape(str(target))}")
+
+
+def _rel(vault: Vault, path: Path) -> str:
+    try:
+        return "/".join(path.resolve().relative_to(vault.notes_dir.resolve()).parts)
+    except ValueError:
+        return str(path)
 
 
 @app.command("mv")
@@ -306,8 +547,10 @@ def notes_mv(
         str,
         typer.Argument(help="Target folder under notes/ (empty / '.' = root)."),
     ] = "",
+    as_json: JsonOpt = False,
 ) -> None:
     """Move a single Note to a target folder. Filename (ULID) preserved."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
@@ -316,14 +559,16 @@ def notes_mv(
         path = vault.resolve_note_path_from_index(meta["path"])
         clean_folder = "" if target_folder in (".", "/") else target_folder
         try:
-            new_path = vault.move_note(path, clean_folder)
+            new_path = vault.move_note(path, clean_folder, note_id=meta["id"])
         except (ValueError, FileExistsError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
+            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
         _persist_folder_hint(vault, new_path)
         idx.update_note_path(meta["id"], str(new_path))
         mark_dirty(vault.root, [meta["id"]])
-        console.print(f"[green]moved[/green] → {escape(str(new_path))}")
+        if as_json:
+            emit({"id": meta["id"], "folder": vault.folder_of(new_path), "path": str(new_path)})
+        else:
+            console.print(f"[green]moved[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -335,8 +580,10 @@ def notes_mvfolder(
         str,
         typer.Argument(help="Destination parent folder ('.' = root)."),
     ] = "",
+    as_json: JsonOpt = False,
 ) -> None:
     """Move a folder under a different parent. Index paths re-sync."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
@@ -344,11 +591,16 @@ def notes_mvfolder(
         clean_parent = "" if dst_parent in (".", "/") else dst_parent
         try:
             new_path = vault.move_folder(src, clean_parent)
-        except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
-        mark_dirty(vault.root, _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path))
-        console.print(f"[green]moved[/green] → {escape(str(new_path))}")
+        except FileNotFoundError as exc:
+            fail("not_found", str(exc))
+        except (ValueError, FileExistsError) as exc:
+            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+        moved = _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path)
+        mark_dirty(vault.root, moved)
+        if as_json:
+            emit({"path": _rel(vault, new_path), "moved_note_ids": moved})
+        else:
+            console.print(f"[green]moved[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -357,19 +609,26 @@ def notes_mvfolder(
 def notes_rnfolder(
     folder: Annotated[str, typer.Argument(help="Existing folder path under notes/.")],
     new_name: Annotated[str, typer.Argument(help="New basename (no slashes).")],
+    as_json: JsonOpt = False,
 ) -> None:
     """Rename a folder in place. Index paths re-sync."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
     try:
         try:
             new_path = vault.rename_folder(folder, new_name)
-        except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
-        mark_dirty(vault.root, _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path))
-        console.print(f"[green]renamed[/green] → {escape(str(new_path))}")
+        except FileNotFoundError as exc:
+            fail("not_found", str(exc))
+        except (ValueError, FileExistsError) as exc:
+            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
+        moved = _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path)
+        mark_dirty(vault.root, moved)
+        if as_json:
+            emit({"path": _rel(vault, new_path), "moved_note_ids": moved})
+        else:
+            console.print(f"[green]renamed[/green] → {escape(str(new_path))}")
     finally:
         idx.close()
 
@@ -377,12 +636,14 @@ def notes_rnfolder(
 @app.command("backlinks")
 def notes_backlinks(
     note_id: Annotated[str, typer.Argument(help="Note id (or 8-char prefix).")],
+    as_json: JsonOpt = False,
 ) -> None:
     """List notes that reference this one via `[[Title]]`.
 
     Phase 1 C slice 1 — CLI peer of `GET /api/notes/{id}/backlinks` per
     [ADR-0008](docs/decisions/0008-cli-parity-discipline.md). Output:
     grouped by source title, with line + sentence preview."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
@@ -391,6 +652,9 @@ def notes_backlinks(
 
         title = (meta.get("title") or "").strip()
         if not title:
+            if as_json:
+                emit([])
+                return
             console.print("[dim](note has no title; cannot resolve backlinks)[/dim]")
             return
 
@@ -399,6 +663,19 @@ def notes_backlinks(
             vault.iter_note_paths(),
             exclude_id=meta["id"],
         )
+        if as_json:
+            emit(
+                [
+                    {
+                        "source_id": b.source_id,
+                        "source_title": b.source_title,
+                        "line": b.line,
+                        "sentence": b.sentence,
+                    }
+                    for b in results
+                ]
+            )
+            return
         if not results:
             console.print(
                 f"[dim]no other note links to {escape(repr(title))} via [[Title]] yet.[/dim]"
@@ -429,24 +706,27 @@ def notes_rmfolder(
         bool,
         typer.Option("--yes", "-y", help="Skip confirmation prompt."),
     ] = False,
+    as_json: JsonOpt = False,
 ) -> None:
     """Delete a folder. All notes inside are soft-deleted to `.trash/`."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
     try:
-        if not yes:
+        if not yes and not as_json:
             console.print(
                 f"[bold yellow]about to trash every note under:[/bold yellow] {escape(folder)}"
             )
-            if not Confirm.ask("continue?", default=False):
-                console.print("[dim]cancelled[/dim]")
-                return
+        if not confirm_or_fail("continue?", yes=yes):
+            console.print("[dim]cancelled[/dim]")
+            return
         try:
             trashed = vault.delete_folder(folder)
-        except (ValueError, FileNotFoundError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            raise typer.Exit(code=2) from exc
+        except FileNotFoundError as exc:
+            fail("not_found", str(exc))
+        except ValueError as exc:
+            fail("invalid_input", str(exc), exit_code=EXIT_UNUSABLE)
         # delete_folder validated `folder`; the index rows still carry the
         # pre-trash paths.
         stale_ids = set(_index_ids_by_path_under(vault, idx, vault.notes_dir / folder).values())
@@ -460,6 +740,9 @@ def notes_rmfolder(
         for stale_id in sorted(stale_ids):
             idx.delete_note(stale_id)
         mark_deleted(vault.root, sorted(stale_ids))
-        console.print(f"[yellow]trashed {len(trashed)} note(s) → .trash/[/yellow]")
+        if as_json:
+            emit({"path": folder.strip().strip("/"), "trashed_note_ids": sorted(stale_ids)})
+        else:
+            console.print(f"[yellow]trashed {len(trashed)} note(s) → .trash/[/yellow]")
     finally:
         idx.close()

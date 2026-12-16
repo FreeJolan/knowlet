@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.markdown import Markdown
@@ -11,25 +11,92 @@ from rich.panel import Panel
 from rich.table import Table
 
 from knowlet.cli._common import (
+    AgentOpt,
     console,
     err_console,
     load_config_or_default,
     resolve_vault_or_die,
 )
+from knowlet.cli._output import JsonOpt, emit, fail, set_json_mode
+from knowlet.cli._serialize import draft_json, read_text_arg
 from knowlet.cli._sync_marks import mark_dirty
 from knowlet.cli.mining import exit_on_ambiguous_id
+from knowlet.core.note import NOTE_KINDS
 
-app = typer.Typer(help="AI-extracted drafts pending review.", no_args_is_help=True)
+if TYPE_CHECKING:
+    from knowlet.core.drafts import Draft, DraftStore
+
+app = typer.Typer(
+    help="Drafts pending review (AI-extracted or saved for later).", no_args_is_help=True
+)
+
+
+def _get_draft(store: DraftStore, draft_id: str) -> Draft:
+    with exit_on_ambiguous_id():
+        d = store.get(draft_id)
+    if d is None:
+        fail("not_found", f"draft not found: {draft_id}")
+    return d
+
+
+@app.command("new")
+def drafts_new(
+    title: Annotated[str, typer.Option("--title", "-t", help="Draft title.")],
+    body: Annotated[str | None, typer.Option("--body", help="Draft body (Markdown).")] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("--body-file", help="Read the body from a file ('-' = stdin)."),
+    ] = None,
+    tag: Annotated[list[str] | None, typer.Option("--tag", help="Tag (repeatable).")] = None,
+    kind: Annotated[
+        str, typer.Option("--kind", help="knowledge (default) or reference.")
+    ] = "knowledge",
+    folder: Annotated[
+        str | None, typer.Option("--folder", help="Folder the note should land in.")
+    ] = None,
+    source: Annotated[
+        str | None, typer.Option("--source", help="Where the content came from.")
+    ] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Save content as a draft for the user to review in the app later."""
+    from knowlet.core.drafts import Draft, DraftStore
+
+    set_json_mode(as_json)
+    if not title.strip():
+        fail("invalid_input", "title is empty")
+    if kind not in NOTE_KINDS:
+        fail("invalid_input", f"invalid kind {kind!r} (must be one of {', '.join(NOTE_KINDS)})")
+    text = read_text_arg(body, body_file, what="body") or ""
+    vault = resolve_vault_or_die()
+    store = DraftStore(vault.drafts_dir)
+    draft = Draft(
+        title=title.strip(),
+        body=text,
+        tags=[t.strip() for t in (tag or []) if t.strip()],
+        kind=kind,  # type: ignore[arg-type]
+        folder=(folder or "").strip().strip("/") or None,
+        source=source or None,
+    )
+    path = store.save(draft)
+    if as_json:
+        emit(draft_json(draft, body=True))
+    else:
+        console.print(f"[green]draft saved[/green] {draft.id} → {escape(str(path))}")
 
 
 @app.command("list")
-def drafts_list() -> None:
+def drafts_list(as_json: JsonOpt = False) -> None:
     """List drafts pending review."""
     from knowlet.core.drafts import DraftStore
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     store = DraftStore(vault.drafts_dir)
     drafts = store.all_drafts()
+    if as_json:
+        emit([draft_json(d) for d in drafts])
+        return
     if not drafts:
         console.print("[dim]no drafts pending — your inbox is empty[/dim]")
         return
@@ -46,17 +113,18 @@ def drafts_list() -> None:
 @app.command("show")
 def drafts_show(
     draft_id: Annotated[str, typer.Argument(help="Draft id (or 8-char prefix).")],
+    as_json: JsonOpt = False,
 ) -> None:
     """Print a draft's full body."""
     from knowlet.core.drafts import DraftStore
 
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     store = DraftStore(vault.drafts_dir)
-    with exit_on_ambiguous_id():
-        d = store.get(draft_id)
-    if d is None:
-        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
-        raise typer.Exit(code=1)
+    d = _get_draft(store, draft_id)
+    if as_json:
+        emit(draft_json(d, body=True))
+        return
     console.print(Panel(Markdown(d.body), title=escape(d.title)))
     console.print(
         f"[dim]source: {escape(d.source or '—')}  ·  task: {escape(d.task_id or '—')}  ·  "
@@ -67,25 +135,33 @@ def drafts_show(
 @app.command("approve")
 def drafts_approve(
     draft_id: Annotated[str, typer.Argument(help="Draft id (or 8-char prefix).")],
+    agent: AgentOpt = None,
+    as_json: JsonOpt = False,
 ) -> None:
     """Promote a draft to a Note and remove it from drafts/."""
-    _draft_approve_or_reject(draft_id, approve=True)
+    set_json_mode(as_json)
+    _draft_approve_or_reject(draft_id, approve=True, agent=agent, as_json=as_json)
 
 
 @app.command("commit")
 def drafts_commit(
     draft_id: Annotated[str, typer.Argument(help="Draft id (or 8-char prefix).")],
+    agent: AgentOpt = None,
+    as_json: JsonOpt = False,
 ) -> None:
     """Alias for approve: commit a reviewed draft as a formal Note."""
-    _draft_approve_or_reject(draft_id, approve=True)
+    set_json_mode(as_json)
+    _draft_approve_or_reject(draft_id, approve=True, agent=agent, as_json=as_json)
 
 
 @app.command("reject")
 def drafts_reject(
     draft_id: Annotated[str, typer.Argument(help="Draft id (or 8-char prefix).")],
+    as_json: JsonOpt = False,
 ) -> None:
     """Reject a draft: move it to `drafts/.archive/` (recoverable)."""
-    _draft_approve_or_reject(draft_id, approve=False)
+    set_json_mode(as_json)
+    _draft_approve_or_reject(draft_id, approve=False, as_json=as_json)
 
 
 @app.command("accept-diff")
@@ -195,27 +271,27 @@ def drafts_kind(
     console.print(f"[green]kind set:[/green] {d.id[:8]}… → {kind}")
 
 
-def _draft_approve_or_reject(draft_id: str, *, approve: bool) -> None:
+def _draft_approve_or_reject(
+    draft_id: str, *, approve: bool, agent: str | None = None, as_json: bool = False
+) -> None:
     from knowlet.core.digest_items import RawInfoStore
     from knowlet.core.draft_flow import DraftFlowError, commit_note_draft
     from knowlet.core.drafts import DraftStore
     from knowlet.core.embedding import make_backend
     from knowlet.core.index import Index
 
-    vault = resolve_vault_or_die()
+    vault = resolve_vault_or_die(agent=agent)
     cfg = load_config_or_default(vault)
     store = DraftStore(vault.drafts_dir)
-    with exit_on_ambiguous_id():
-        draft = store.get(draft_id)
-    if draft is None:
-        err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
-        raise typer.Exit(code=1)
+    draft = _get_draft(store, draft_id)
     if not approve:
         try:
             archived = store.archive_draft(draft.id)
         except KeyError:
-            err_console.print(f"[red]draft not found:[/red] {escape(draft_id)}")
-            raise typer.Exit(code=1) from None
+            fail("not_found", f"draft not found: {draft_id}")
+        if as_json:
+            emit({"id": draft.id, "archived_to": str(archived)})
+            return
         console.print(
             f"[green]rejected[/green] {draft.id[:8]}… [dim](archived → {escape(str(archived))})[/dim]"
         )
@@ -233,9 +309,22 @@ def _draft_approve_or_reject(draft_id: str, *, approve: bool) -> None:
             raw_infos=RawInfoStore(vault.digest_items_dir),
         )
     except DraftFlowError as exc:
-        err_console.print(f"[red]cannot approve draft:[/red] {escape(str(exc))}")
-        raise typer.Exit(code=1) from None
+        fail(
+            "invalid_input",
+            str(exc),
+            human=f"[red]cannot approve draft:[/red] {escape(str(exc))}",
+        )
     finally:
         idx.close()
     mark_dirty(vault.root, [result.note_id])
-    console.print(f"[green]approved[/green] → {escape(str(result.path))}")
+    if as_json:
+        emit(
+            {
+                "draft_id": result.draft_id,
+                "note_id": result.note_id,
+                "title": result.title,
+                "path": str(result.path),
+            }
+        )
+    else:
+        console.print(f"[green]approved[/green] → {escape(str(result.path))}")

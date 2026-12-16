@@ -8,7 +8,8 @@ avoid cycles.
 
 from __future__ import annotations
 
-from typing import Any
+import os
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -31,12 +32,50 @@ console = Console()
 err_console = Console(stderr=True)
 
 
-def resolve_vault_or_die() -> Vault:
+AGENT_ENV = "KNOWLET_AGENT"
+
+AgentOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--agent",
+        help=(
+            "Name of the AI agent making this change (e.g. claude-code). Marks the "
+            f"note as agent-written. Defaults to ${AGENT_ENV}, or claude-code when run "
+            "inside Claude Code."
+        ),
+    ),
+]
+
+
+def resolve_agent(explicit: str | None = None) -> str | None:
+    """Which external agent is running this command, if any (ADR-0030 §3):
+    ``--agent`` > ``$KNOWLET_AGENT`` > auto-detection."""
+    for candidate in (explicit, os.environ.get(AGENT_ENV)):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    if os.environ.get("CLAUDECODE") == "1":
+        return "claude-code"
+    return None
+
+
+def resolve_vault_or_die(*, agent: str | None = None, as_user: bool = False) -> Vault:
+    """Open the vault this command runs against. Writes are attributed to
+    ``agent`` / the detected agent, or always to the user when
+    ``as_user`` (the app's own backend)."""
+    from knowlet.cli._output import EXIT_UNUSABLE, fail
+
     try:
         root = find_vault()
     except VaultNotFoundError as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(code=2) from exc
+        fail(
+            "vault_not_found",
+            str(exc),
+            hint=(
+                "open a vault in the Knowlet app once, run inside a vault, "
+                "or set KNOWLET_VAULT=/path/to/vault"
+            ),
+            exit_code=EXIT_UNUSABLE,
+        )
     # Phase 2 E — every vault gets the audit log (Slice 4.B) and
     # backup store (Slice 4.E) attached. Producer methods emit
     # through them automatically. Local imports dodge a circular
@@ -48,6 +87,7 @@ def resolve_vault_or_die() -> Vault:
         root,
         audit_log=AuditEventStore(root),
         backups=BackupStore(root),
+        agent=None if as_user else resolve_agent(agent),
     )
 
 

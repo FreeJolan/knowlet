@@ -17,8 +17,17 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from knowlet.cli._common import console, err_console, print_config_error, resolve_vault_or_die
+from knowlet.cli._output import EXIT_UNUSABLE, JsonOpt, emit, fail, set_json_mode
 from knowlet.cli._sync_marks import mark_dirty
-from knowlet.config import ConfigLoadError, KnowletConfig, config_path, load_config, save_config
+from knowlet.config import (
+    ConfigLoadError,
+    KnowletConfig,
+    VaultNotFoundError,
+    config_path,
+    load_config,
+    locate_vault,
+    save_config,
+)
 from knowlet.core.i18n import set_language, t
 from knowlet.core.note import Note
 from knowlet.core.vault import Vault
@@ -53,6 +62,31 @@ def vault_init(
             title=t("vault.init.title"),
         )
     )
+
+
+@app.command("current")
+def vault_current(as_json: JsonOpt = False) -> None:
+    """Show which vault commands run against, and how it was found
+    (KNOWLET_VAULT, the current directory, or the desktop app's last vault)."""
+    set_json_mode(as_json)
+    try:
+        loc = locate_vault()
+    except VaultNotFoundError as exc:
+        fail(
+            "vault_not_found",
+            str(exc),
+            hint="open a vault in the Knowlet app once, or set KNOWLET_VAULT=/path/to/vault",
+            exit_code=EXIT_UNUSABLE,
+        )
+    if as_json:
+        emit({"path": str(loc.path), "name": loc.path.name, "source": loc.source})
+        return
+    how = {
+        "env": "from KNOWLET_VAULT",
+        "cwd": "found from the current directory",
+        "desktop": "the vault last opened in the Knowlet app",
+    }[loc.source]
+    console.print(f"{escape(str(loc.path))}  [dim]({how})[/dim]")
 
 
 @app.command("migrate-filenames")

@@ -146,6 +146,7 @@ class Vault:
         *,
         audit_log: AuditEventStore | None = None,
         backups: BackupStore | None = None,
+        agent: str | None = None,
     ):
         self.root = root.resolve()
         # Optional audit log. When set, Note write/trash/restore emit
@@ -158,6 +159,10 @@ class Vault:
         # bytes into .knowlet/backups/note/<id>.<ts>.md before the
         # rename. None = no backup taken (tests / migration tools).
         self.backups = backups
+        # ADR-0030 — the external agent acting through this handle
+        # (``"claude-code"``), or None when it is the user. Audit events
+        # are attributed to it; note_ops stamps agent provenance.
+        self.agent = agent
 
     def _emit(
         self,
@@ -165,18 +170,25 @@ class Vault:
         entity_id: str,
         payload: dict[str, object],
         *,
-        actor: str = "user",
+        actor: str | None = None,
+        entity_type: str = "note",
     ) -> None:
-        """Emit a Note-scoped audit event. No-op when audit_log is
-        None. Failures are swallowed — the audit trail must never
-        break the user's actual write path."""
+        """Emit an audit event (Note-scoped unless ``entity_type`` says
+        otherwise). ``actor`` defaults to the user, or to ``llm`` with the
+        agent's name in the payload when an agent holds this handle.
+        No-op when audit_log is None. Failures are swallowed — the audit
+        trail must never break the user's actual write path."""
         if self.audit_log is None:
             return
+        if actor is None:
+            actor = "llm" if self.agent else "user"
+            if self.agent:
+                payload = {**payload, "agent": self.agent}
         try:
             self.audit_log.append(
                 AuditEvent(
                     kind=kind,
-                    entity_type="note",
+                    entity_type=entity_type,
                     entity_id=entity_id,
                     actor=actor,  # type: ignore[arg-type]
                     payload=payload,
@@ -194,6 +206,20 @@ class Vault:
                 entity_id,
                 exc_info=True,
             )
+
+    def revision(self) -> str:
+        """Opaque token that changes whenever notes, folders or drafts
+        change — from this process or any other (the CLI, an agent).
+
+        Note and folder writes all land in the shared audit log; drafts
+        are rewritten atomically inside one flat directory, so its mtime
+        moves on every add / edit / removal. O(1) either way."""
+        latest = self.audit_log.latest_id() if self.audit_log is not None else None
+        try:
+            drafts = self.drafts_dir.stat().st_mtime_ns
+        except OSError:
+            drafts = 0
+        return f"{latest or '-'}:{drafts}"
 
     @property
     def notes_dir(self) -> Path:
@@ -602,8 +628,15 @@ class Vault:
         target = self._resolve_subpath(folder)
         if target == self.notes_dir:
             return target
+        existed = target.is_dir()
         target.mkdir(parents=True, exist_ok=True)
+        if not existed:
+            self._emit_folder("folder.created", target)
         return target
+
+    def _emit_folder(self, kind: str, path: Path, **payload: object) -> None:
+        rel = "/".join(self._parts_under_notes(path))
+        self._emit(kind, rel, dict(payload), entity_type="folder")
 
     def iter_folders(self) -> Iterator[Path]:
         """Yield every folder under `notes/` (recursive). Skips dotdirs and
@@ -621,12 +654,13 @@ class Vault:
 
         return (p for p in self.notes_dir.rglob("*") if _ok(p))
 
-    def move_note(self, note_path: Path, target_folder: str) -> Path:
+    def move_note(self, note_path: Path, target_folder: str, *, note_id: str | None = None) -> Path:
         """Move a note file to `notes/<target_folder>/<filename>`.
 
         Preserves filename (ULID-based) so the index id stays stable; caller
         must call `Index.update_note_path` to keep the path column in sync.
-        Idempotent: moving to current folder is a no-op.
+        Idempotent: moving to current folder is a no-op. ``note_id`` names
+        the note in the audit event (defaults to the filename stem).
         """
         if not note_path.exists():
             raise FileNotFoundError(str(note_path))
@@ -640,6 +674,11 @@ class Vault:
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
         note_path.rename(new_path)
+        self._emit(
+            "note.moved",
+            note_id or note_path.stem,
+            {"from": self.folder_of(note_path), "to": self.folder_of(new_path)},
+        )
         return new_path
 
     def rename_folder(self, folder: str, new_name: str) -> Path:
@@ -673,8 +712,10 @@ class Vault:
             except BaseException:
                 tmp.rename(src_path)
                 raise
+            self._emit_folder("folder.renamed", new_path, previous=folder)
             return new_path
         src_path.rename(new_path)
+        self._emit_folder("folder.renamed", new_path, previous=folder)
         return new_path
 
     def move_folder(self, folder: str, dst_parent: str) -> Path:
@@ -704,6 +745,7 @@ class Vault:
         if new_path.exists():
             raise FileExistsError(f"target exists: {new_path}")
         src_path.rename(new_path)
+        self._emit_folder("folder.moved", new_path, previous=folder)
         return new_path
 
     def _check_reserved_folder_move(self, src_path: Path, new_path: Path) -> None:
@@ -755,11 +797,13 @@ class Vault:
         # while we'd otherwise still be iterating it lazily.
         for note_md in sorted(p for p in src_path.rglob("*.md") if p.is_file()):
             trashed.append(self.trash_note(note_md))
+        rel = "/".join(self._parts_under_notes(src_path))
         if any(not p.is_dir() for p in src_path.rglob("*")):
             self.trash_dir.mkdir(parents=True, exist_ok=True)
             src_path.rename(self._unique_trash_target(src_path.name))
         else:
             shutil.rmtree(src_path, ignore_errors=False)
+        self._emit("folder.deleted", rel, {"trashed_notes": len(trashed)}, entity_type="folder")
         return trashed
 
     def backup_note(self, path: Path) -> Path:
@@ -937,6 +981,7 @@ class Vault:
         if not target.exists():
             raise FileNotFoundError(str(target))
         target.unlink()
+        self._emit("note.purged", target.stem, {"file": name})
         return target
 
     # ----------------------------------------------------- attachments (M7.0.3)

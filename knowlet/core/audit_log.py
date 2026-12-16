@@ -226,6 +226,15 @@ class AuditEventStore:
             row = conn.execute("SELECT COUNT(*) FROM events").fetchone()
         return int(row[0]) if row else 0
 
+    def latest_id(self) -> str | None:
+        """Id of the newest event, or None for an empty log. Every process
+        writing to the vault appends here, so this works as a cheap
+        "anything changed?" cursor (ADR-0030 §1)."""
+        conn = self._connect()
+        with self._lock:
+            row = conn.execute("SELECT id FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
+        return str(row[0]) if row else None
+
     def query(
         self,
         *,

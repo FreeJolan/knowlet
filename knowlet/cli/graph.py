@@ -24,6 +24,7 @@ from knowlet.cli._common import (
     make_index,
     resolve_vault_or_die,
 )
+from knowlet.cli._output import set_json_mode
 from knowlet.core.graph import build_graph, read_body_via_note
 
 app = typer.Typer(help="Inspect the user-authored bilink graph.", no_args_is_help=True)
@@ -46,12 +47,17 @@ def graph_export(
             help="Indent the JSON for human reading.",
         ),
     ] = True,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Accepted for consistency; the output is always JSON."),
+    ] = False,
 ) -> None:
     """Dump the full bilink graph as `{nodes, edges}` JSON.
 
     Same shape as `GET /api/graph`. Dangling `[[Foo]]` references
     (target Note doesn't exist) are excluded — they're surfaced by
     the Linter (per [ADR-0023 §5](../docs/decisions/0023-llm-wiki-comparison-and-takeaways.md))."""
+    set_json_mode(as_json)
     vault = resolve_vault_or_die()
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)

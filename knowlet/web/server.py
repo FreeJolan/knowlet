@@ -44,7 +44,9 @@ from knowlet.chat.sediment import (
     commit_draft,
     draft_from_conversation,
 )
-from knowlet.config import KnowletConfig, find_vault, load_config
+from knowlet.config import KnowletConfig, desktop_recent_vaults_path, find_vault, load_config
+from knowlet.core import agent_access, note_ops
+from knowlet.core.agent_access import AgentAccessError
 from knowlet.core.backlinks import Wikilink, find_backlinks, note_links
 from knowlet.core.card import Card, parse_due
 from knowlet.core.digest_items import RawInfo
@@ -68,6 +70,15 @@ from knowlet.core.mining.runner import reset_task_state, run_task
 from knowlet.core.mining.scheduler import MiningScheduler
 from knowlet.core.mining.task import MiningTask, Schedule, SourceSpec
 from knowlet.core.note import Note, is_safe_note_id
+from knowlet.core.note_ops import (
+    NoteConflictError,
+    NoteGoneError,
+    NoteNotFoundError,
+    NoteOpError,
+    TemplateNotFoundError,
+    indexed_folder,
+    note_origin,
+)
 from knowlet.core.portability import ImportReport
 from knowlet.core.quick_actions import (
     CreateNoteParams,
@@ -482,8 +493,17 @@ class NoteSummary(BaseModel):
     kind: Literal["knowledge", "reference"] = "knowledge"
 
 
+class NoteOriginPayload(BaseModel):
+    """ADR-0030 §3 — set while an external agent's writing is untouched
+    by the user."""
+
+    kind: Literal["ai-drafted", "ai-revised"]
+    agent: str | None = None
+
+
 class NoteFull(NoteSummary):
     body: str
+    origin: NoteOriginPayload | None = None
     # Task #108 — surfaces the lenient-read flag to the UI so the
     # NoteView can render a warning chip + auto-repair affordance.
     # Default "valid" keeps the field optional in JSON for clients
@@ -1412,15 +1432,24 @@ def _sort_tree(node: TreeFolder) -> None:
         _sort_tree(child)
 
 
-def _indexed_folder(vault: Vault, stored_path: str | None) -> str:
-    """Folder of an index ``path`` value. Rows may store the path relative
-    to ``notes/`` ("sub/<id>.md"), which ``folder_of`` alone reads as root."""
-    if not stored_path:
-        return ""
-    try:
-        return vault.folder_of(vault.resolve_note_path_from_index(stored_path))
-    except (TypeError, ValueError):
-        return ""
+_indexed_folder = indexed_folder
+
+
+def _origin_payload(note: Note) -> NoteOriginPayload | None:
+    origin = note_origin(note)
+    if origin is None:
+        return None
+    return NoteOriginPayload(kind=origin.kind, agent=origin.agent)
+
+
+def _note_op_http_error(exc: NoteOpError) -> HTTPException:
+    if isinstance(exc, NoteGoneError):
+        return HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc))
+    if isinstance(exc, NoteConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, (NoteNotFoundError, TemplateNotFoundError)):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 def _folder_path(vault: Vault, rel: str) -> Path:
@@ -3740,6 +3769,77 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         body["launch_token"] = os.environ.get(DESKTOP_LAUNCH_TOKEN_ENV)
         return body
 
+    # ---------- external agents (ADR-0030) ----------
+
+    @app.get("/api/vault/revision")
+    def vault_revision() -> dict[str, str]:
+        """Changes whenever notes, folders or drafts change — including
+        writes by the CLI / an agent in another process. The UI polls it
+        to refresh without a file watcher."""
+        return {"revision": vault.revision()}
+
+    def _agent_access_status() -> dict[str, Any]:
+        exe = agent_access.desktop_cli_path()
+        shim = agent_access.cli_shim_status(
+            agent_access.default_bin_dir(), executable=exe, check_path=True
+        )
+        return {
+            "cli": {**shim.to_dict(), "available": exe is not None},
+            "skill_targets": [t.to_dict() for t in agent_access.skill_status()],
+        }
+
+    def _agent_access_http_error(exc: AgentAccessError) -> HTTPException:
+        code = (
+            status.HTTP_404_NOT_FOUND if exc.code == "unknown_target" else status.HTTP_409_CONFLICT
+        )
+        return HTTPException(status_code=code, detail=str(exc))
+
+    @app.get("/api/agent-access")
+    def get_agent_access() -> dict[str, Any]:
+        return _agent_access_status()
+
+    @app.post("/api/agent-access/cli/install")
+    def install_agent_cli() -> dict[str, Any]:
+        exe = agent_access.desktop_cli_path()
+        if exe is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="the knowlet command can only be installed from the desktop app",
+            )
+        try:
+            agent_access.install_cli_shim(
+                agent_access.default_bin_dir(),
+                executable=exe,
+                recent_vaults=desktop_recent_vaults_path(),
+            )
+        except AgentAccessError as exc:
+            raise _agent_access_http_error(exc) from exc
+        return _agent_access_status()
+
+    @app.post("/api/agent-access/cli/uninstall")
+    def uninstall_agent_cli() -> dict[str, Any]:
+        try:
+            agent_access.uninstall_cli_shim(agent_access.default_bin_dir())
+        except AgentAccessError as exc:
+            raise _agent_access_http_error(exc) from exc
+        return _agent_access_status()
+
+    @app.post("/api/agent-access/skills/{target_id}/install")
+    def install_agent_skill(target_id: str) -> dict[str, Any]:
+        try:
+            agent_access.install_skill(target_id)
+        except AgentAccessError as exc:
+            raise _agent_access_http_error(exc) from exc
+        return _agent_access_status()
+
+    @app.post("/api/agent-access/skills/{target_id}/uninstall")
+    def uninstall_agent_skill(target_id: str) -> dict[str, Any]:
+        try:
+            agent_access.uninstall_skill(target_id)
+        except AgentAccessError as exc:
+            raise _agent_access_http_error(exc) from exc
+        return _agent_access_status()
+
     @app.get("/api/i18n/{lang}")
     def i18n_catalog(lang: str) -> dict[str, str]:
         return all_keys(lang)
@@ -4834,31 +4934,23 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         For empty / whitespace-only `q`, returns `{query, hits: []}`.
         Folder is derived from the on-disk path, same shape as the
         rest of the API."""
-        q_stripped = (q or "").strip()
         k = max(1, min(50, int(top_k)))
-        if not q_stripped:
-            return SearchPayload(query=q, hits=[])
-        hits = runtime.index.search(query=q_stripped[:4000], top_k=k)
-        out: list[SearchHitRow] = []
-        for h in hits:
-            folder = _indexed_folder(runtime.vault, h.path)
-            # Templates live under `_templates/` as a vault convention
-            # (per ADR / Phase 1 B slice 8) — they're storage for the
-            # Templates dialog, not user knowledge. Hide from the global
-            # search so they don't dilute results when the query happens
-            # to overlap a template's placeholder text.
-            if folder.startswith("_templates"):
-                continue
-            out.append(
+        # Shared with `knowlet search`: templates are storage for the
+        # Templates dialog, not user knowledge, so they are left out.
+        hits = note_ops.search_notes(runtime.vault, runtime.index, q or "", top_k=k)
+        return SearchPayload(
+            query=q,
+            hits=[
                 SearchHitRow(
-                    note_id=h.note_id,
-                    title=(h.title or "(untitled)").strip(),
-                    folder=folder,
-                    snippet=(h.snippet or "").strip(),
-                    score=float(h.score),
+                    note_id=h.id,
+                    title=h.title,
+                    folder=h.folder,
+                    snippet=h.snippet,
+                    score=h.score,
                 )
-            )
-        return SearchPayload(query=q, hits=out)
+                for h in hits
+            ],
+        )
 
     @app.get("/api/notes/similar", response_model=list[SimilarNoteRow])
     def list_similar_notes(
@@ -4923,6 +5015,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
             frontmatter_status=note.frontmatter_status,
             frontmatter_corruption=note.frontmatter_corruption,
         )
@@ -4992,6 +5085,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=canonical.updated_at,
             body=canonical.body,
             kind=canonical.kind,
+            origin=_origin_payload(canonical),
             frontmatter_status=canonical.frontmatter_status,
             frontmatter_corruption=canonical.frontmatter_corruption,
         )
@@ -5047,58 +5141,29 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         payload: NoteUpdatePayload,
         runtime: ChatRuntime = Depends(runtime_dep),
     ) -> NoteFull:
-        meta = runtime.index.get_note_meta(note_id)
-        if meta is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"note not found: {note_id}",
-            )
-        path = runtime.vault.resolve_note_path_from_index(meta["path"])
+        # Shared with `knowlet notes update` (core.note_ops): inline
+        # `#tag` merging relative to the previous body (a chip removed in
+        # the UI is not re-added from its old `#tag`), tri-state aliases,
+        # the base_updated_at conflict check, and clearing an agent's
+        # provenance mark once the user edits the text (ADR-0030 §3).
+        # ULID-only filenames: the path doesn't change with the title, so
+        # this is a pure in-place rewrite — no rename, no sync-conflict.
         try:
-            note = runtime.vault.read_note(path)
-        except FileNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_410_GONE,
-                detail=f"note file missing on disk: {path}",
-            ) from exc
-        if payload.base_updated_at is not None and payload.base_updated_at != note.updated_at:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "note changed on disk since it was loaded "
-                    f"(base {payload.base_updated_at}, now {note.updated_at}); reload before saving"
-                ),
+            note = note_ops.update_note(
+                runtime.vault,
+                runtime.index,
+                runtime.config,
+                note_id,
+                title=payload.title,
+                body=payload.body,
+                tags=list(payload.tags),
+                aliases=payload.aliases,
+                base_updated_at=payload.base_updated_at,
             )
-        # Corrupted notes get a fresh synthesized id on every read; keep
-        # the URL id so the save neither forks an index row nor drifts.
-        note.id = note_id
-        # ULID-only filenames: the on-disk path doesn't change when the
-        # title changes, so this is a pure in-place rewrite — no rename,
-        # no unlink, no sync-conflict (B3 / 2026-05-02 critique #5).
-        previous_body = note.body
-        note.title = payload.title.strip() or note.title
-        note.body = payload.body
-        # Phase 1 C polish — merge inline `#tag` from body into frontmatter
-        # additively. User-typed body tags become first-class without
-        # extra UI gymnastics. ADR-0013 §1 still holds: this is user-
-        # initiated (the user wrote `#tag` themselves), not LLM-inferred.
-        # Only tags new relative to the previous body are added, so a
-        # chip removed in the UI is not re-added from its old `#tag`.
-        note.tags = merge_with_inline_tags(
-            list(payload.tags), payload.body, previous_body=previous_body
-        )
-        # D3 Properties UI: aliases is None == "leave alone"; an empty
-        # list clears; a list replaces. Tri-state lets pre-D3 clients
-        # do title/body PUTs without wiping aliases someone added in
-        # the UI or via Finder.
-        if payload.aliases is not None:
-            note.aliases = [a.strip() for a in payload.aliases if a and a.strip()]
-        new_path = runtime.vault.write_note(note)
-        runtime.index.upsert_note(
-            note,
-            chunk_size=runtime.config.retrieval.chunk_size,
-            chunk_overlap=runtime.config.retrieval.chunk_overlap,
-        )
+        except NoteOpError as exc:
+            raise _note_op_http_error(exc) from exc
+        assert note.path is not None
+        new_path = note.path
         # S4 — queue this note for the background push drainer.
         # No-op for never-pushed / dev-seeded notes; cheap otherwise.
         _mark_note_dirty_for_push(note.id)
@@ -5114,6 +5179,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     @app.get("/api/notes/{note_id}/backlinks", response_model=list[BacklinkRow])
@@ -5305,6 +5371,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     @app.post("/api/notes/new", response_model=NoteFull)
@@ -5317,44 +5384,23 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         is supplied, the new note's body is pre-filled from the
         template (which must live under `notes/templates/`), with
         `{{title}}` / `{{date}}` substituted."""
-        from knowlet.core.note import Note as _Note
-        from knowlet.core.note import new_id
-
-        title = req.title.strip()
-        if not title:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="title is empty")
-        body = ""
-        note_kind: Literal["knowledge", "reference"] = "knowledge"
-        if req.template_id:
-            tpl_path: Path | None = None
-            for p in runtime.vault.iter_templates():
-                try:
-                    tpl = runtime.vault.read_note(p)
-                except FileNotFoundError:
-                    continue
-                if tpl.id == req.template_id:
-                    tpl_path = p
-                    body = runtime.vault.apply_template_placeholders(tpl.body, title=title)
-                    note_kind = tpl.kind
-                    break
-            if tpl_path is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"template not found: {req.template_id}",
-                )
-        # Phase 1 C polish — pick up `#tag` from a template body too.
-        merged_tags = merge_with_inline_tags(list(req.tags), body)
-        note = _Note(id=new_id(), title=title, body=body, tags=merged_tags, kind=note_kind)
+        # Shared with `knowlet notes new` (core.note_ops), including
+        # `#tag` pickup from a template body.
         try:
-            path = runtime.vault.write_note(note, folder=req.folder or None)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+            note = note_ops.create_note(
+                runtime.vault,
+                runtime.index,
+                runtime.config,
+                title=req.title,
+                tags=list(req.tags),
+                folder=req.folder or None,
+                template_id=req.template_id,
+            )
+        except NoteOpError as exc:
+            raise _note_op_http_error(exc) from exc
+        assert note.path is not None
+        path = note.path
         _mark_note_dirty_for_push(note.id)
-        runtime.index.upsert_note(
-            note,
-            chunk_size=runtime.config.retrieval.chunk_size,
-            chunk_overlap=runtime.config.retrieval.chunk_overlap,
-        )
         return NoteFull(
             id=note.id,
             title=note.title,
@@ -5367,6 +5413,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     # ---------- Note kind (Phase 3 Stage 2 — ADR-0029 §4.5) ----------
@@ -5435,6 +5482,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     # ---------- Quick actions (Phase 2 D Slice 2c, ADR-0025) ----------
@@ -5591,6 +5639,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                         updated_at=existing.updated_at,
                         body=existing.body,
                         kind=existing.kind,
+                        origin=_origin_payload(existing),
                     )
         # Mkdir if needed.
         if target_folder:
@@ -5643,6 +5692,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     @app.post("/api/notes/{note_id}/move", response_model=NoteFull)
@@ -5684,6 +5734,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     @app.get("/api/trash", response_model=TrashListResponse)
@@ -5761,6 +5812,7 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             updated_at=note.updated_at,
             body=note.body,
             kind=note.kind,
+            origin=_origin_payload(note),
         )
 
     @app.post("/api/trash/restore-all", response_model=RestoreAllResponse)
