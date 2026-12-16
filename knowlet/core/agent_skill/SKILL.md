@@ -28,19 +28,21 @@ knowlet tags list --json / knowlet tags show <tag> --json
 knowlet notes backlinks <id> --json                  # notes that link here via [[Title]]
 ```
 
-Search before answering anything the user may have written about, and before creating a note on a topic that may already exist: prefer appending to an existing note over creating a near-duplicate. Cite the note titles you used.
+Search before answering anything the user may have written about, and before creating a note on a topic that may already exist: prefer appending to an existing note over creating a near-duplicate. Cite the note titles you used. Search `score` only ranks hits within one query; do not compare it across queries or read it as relevance.
 
 ## Writing — only when the user asks
 
-Write only when the user explicitly asks you to save, record, change or organize something. Never write on your own initiative, and show or summarize what you will write if it is substantial.
+Write only when the user explicitly asks you to save, record, change or organize something. When they asked, write directly and then report what you wrote (title, folder, id); when you only think something is worth saving, ask first. Never write on your own initiative.
 
 Always pass `--agent <your-name>` (for example `claude-code`, `codex`, `antigravity`) on `notes new`, `notes update` and `drafts commit`. Knowlet marks the note as agent-written so the user can review it; the mark disappears once they edit the note themselves.
 
 ```bash
-# new note (body from stdin)
-knowlet notes new --title "Title" --folder "inbox" --tag topic --agent claude-code --json --body-file - <<'EOF'
-Markdown body. Inline #tags are picked up as tags.
-Link other notes with [[Their Title]].
+# new note (body from stdin). --folder is a path under the vault's notes
+# root and is created if missing; --tag repeats.
+knowlet notes new --title "Title" --folder "inbox" --tag topic --tag other --agent claude-code --json --body-file - <<'EOF'
+Markdown body. Don't repeat the title as a heading: it is stored separately.
+Inline #tags are added to the note's tags.
+Link other notes with [[Their Title]]; the link resolves once a note with that title exists.
 EOF
 
 # add to an existing note without rewriting it
