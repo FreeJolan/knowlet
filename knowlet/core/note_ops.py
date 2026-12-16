@@ -230,11 +230,12 @@ def create_note(
     )
     if vault.agent:
         stamp_agent_origin(note, vault.agent, created=True)
-    try:
-        vault.write_note(note, folder=folder or None)
-    except ValueError as exc:
-        raise InvalidNoteInputError(str(exc)) from exc
-    _upsert(index, config, note)
+    with vault.batched_events():
+        try:
+            vault.write_note(note, folder=folder or None)
+        except ValueError as exc:
+            raise InvalidNoteInputError(str(exc)) from exc
+        _upsert(index, config, note)
     return note
 
 
@@ -322,8 +323,9 @@ def update_note(
             stamp_agent_origin(note, vault.agent, created=False)
         else:
             clear_agent_origin(note)
-    vault.write_note(note)
-    _upsert(index, config, note)
+    with vault.batched_events():
+        vault.write_note(note)
+        _upsert(index, config, note)
     return note
 
 

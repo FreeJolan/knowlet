@@ -355,12 +355,13 @@ def notes_delete(
         if path is None or not path.exists():
             path = vault.find_note_path_by_id(meta["id"])
         trashed: Path | None = None
-        if path is not None:
-            try:
-                trashed = vault.trash_note(path)
-            except FileNotFoundError:
-                trashed = None
-        idx.delete_note(meta["id"])
+        with vault.batched_events():
+            if path is not None:
+                try:
+                    trashed = vault.trash_note(path)
+                except FileNotFoundError:
+                    trashed = None
+            idx.delete_note(meta["id"])
         mark_deleted(vault.root, [meta["id"]])
         if as_json:
             emit(
@@ -411,22 +412,23 @@ def notes_restore(
             f"{len(candidates)} files:[/red]\n" + "\n".join(f"  · {escape(n)}" for n in names),
         )
 
-    try:
-        target = vault.restore_note(candidates[0])
-    except FileExistsError as exc:
-        fail("conflict", str(exc))
-    restored = vault.read_note(target)
-    restored_id = restored.id if restored.frontmatter_status == "valid" else target.stem
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
     try:
-        idx.upsert_note(
-            restored,
-            chunk_size=cfg.retrieval.chunk_size,
-            chunk_overlap=cfg.retrieval.chunk_overlap,
-        )
+        with vault.batched_events():
+            try:
+                target = vault.restore_note(candidates[0])
+            except FileExistsError as exc:
+                fail("conflict", str(exc))
+            restored = vault.read_note(target)
+            idx.upsert_note(
+                restored,
+                chunk_size=cfg.retrieval.chunk_size,
+                chunk_overlap=cfg.retrieval.chunk_overlap,
+            )
     finally:
         idx.close()
+    restored_id = restored.id if restored.frontmatter_status == "valid" else target.stem
     mark_restored(vault.root, [restored_id])
     if as_json:
         emit(note_json(vault, restored) | {"id": restored_id})
@@ -573,14 +575,15 @@ def notes_mv(
         with note_errors():
             path = locate_note_file(vault, idx, meta["id"])
         clean_folder = "" if target_folder in (".", "/") else target_folder
-        try:
-            new_path = vault.move_note(path, clean_folder, note_id=meta["id"])
-        except FileNotFoundError as exc:
-            fail("not_found", f"note file missing on disk: {exc}")
-        except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc))
-        _persist_folder_hint(vault, new_path)
-        idx.update_note_path(meta["id"], str(new_path))
+        with vault.batched_events():
+            try:
+                new_path = vault.move_note(path, clean_folder, note_id=meta["id"])
+            except FileNotFoundError as exc:
+                fail("not_found", f"note file missing on disk: {exc}")
+            except (ValueError, FileExistsError) as exc:
+                fail("invalid_input", str(exc))
+            _persist_folder_hint(vault, new_path)
+            idx.update_note_path(meta["id"], str(new_path))
         mark_dirty(vault.root, [meta["id"]])
         if as_json:
             emit({"id": meta["id"], "folder": vault.folder_of(new_path), "path": str(new_path)})
@@ -606,13 +609,14 @@ def notes_mvfolder(
     idx = make_index(vault, cfg)
     try:
         clean_parent = "" if dst_parent in (".", "/") else dst_parent
-        try:
-            new_path = vault.move_folder(src, clean_parent)
-        except FileNotFoundError as exc:
-            fail("not_found", str(exc))
-        except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc))
-        moved = _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path)
+        with vault.batched_events():
+            try:
+                new_path = vault.move_folder(src, clean_parent)
+            except FileNotFoundError as exc:
+                fail("not_found", str(exc))
+            except (ValueError, FileExistsError) as exc:
+                fail("invalid_input", str(exc))
+            moved = _resync_moved_folder(vault, idx, vault.notes_dir / src, new_path)
         mark_dirty(vault.root, moved)
         if as_json:
             emit({"path": _rel(vault, new_path), "moved_note_ids": moved})
@@ -634,13 +638,14 @@ def notes_rnfolder(
     cfg = load_config_or_default(vault)
     idx = make_index(vault, cfg)
     try:
-        try:
-            new_path = vault.rename_folder(folder, new_name)
-        except FileNotFoundError as exc:
-            fail("not_found", str(exc))
-        except (ValueError, FileExistsError) as exc:
-            fail("invalid_input", str(exc))
-        moved = _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path)
+        with vault.batched_events():
+            try:
+                new_path = vault.rename_folder(folder, new_name)
+            except FileNotFoundError as exc:
+                fail("not_found", str(exc))
+            except (ValueError, FileExistsError) as exc:
+                fail("invalid_input", str(exc))
+            moved = _resync_moved_folder(vault, idx, vault.notes_dir / folder, new_path)
         mark_dirty(vault.root, moved)
         if as_json:
             emit({"path": _rel(vault, new_path), "moved_note_ids": moved})
@@ -738,24 +743,25 @@ def notes_rmfolder(
         if not confirm_or_fail("continue?", yes=yes):
             console.print("[dim]cancelled[/dim]")
             return
-        try:
-            trashed = vault.delete_folder(folder)
-        except FileNotFoundError as exc:
-            fail("not_found", str(exc))
-        except ValueError as exc:
-            fail("invalid_input", str(exc))
-        # delete_folder validated `folder`; the index rows still carry the
-        # pre-trash paths.
-        stale_ids = set(_index_ids_by_path_under(vault, idx, vault.notes_dir / folder).values())
-        for trashed_path in trashed:
+        with vault.batched_events():
             try:
-                trashed_note = Note.from_file(trashed_path)
-            except (OSError, ValueError):
-                continue
-            if trashed_note.frontmatter_status == "valid" and not trashed_note.id_assigned:
-                stale_ids.add(trashed_note.id)
-        for stale_id in sorted(stale_ids):
-            idx.delete_note(stale_id)
+                trashed = vault.delete_folder(folder)
+            except FileNotFoundError as exc:
+                fail("not_found", str(exc))
+            except ValueError as exc:
+                fail("invalid_input", str(exc))
+            # delete_folder validated `folder`; the index rows still carry
+            # the pre-trash paths.
+            stale_ids = set(_index_ids_by_path_under(vault, idx, vault.notes_dir / folder).values())
+            for trashed_path in trashed:
+                try:
+                    trashed_note = Note.from_file(trashed_path)
+                except (OSError, ValueError):
+                    continue
+                if trashed_note.frontmatter_status == "valid" and not trashed_note.id_assigned:
+                    stale_ids.add(trashed_note.id)
+            for stale_id in sorted(stale_ids):
+                idx.delete_note(stale_id)
         mark_deleted(vault.root, sorted(stale_ids))
         if as_json:
             emit({"path": folder.strip().strip("/"), "trashed_note_ids": sorted(stale_ids)})

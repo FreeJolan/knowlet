@@ -92,13 +92,14 @@ def commit_note_draft(
         # user going through it in the app.
         stamp_agent_origin(note, vault.agent, created=True)
     target_folder = folder.strip().strip("/") if folder is not None else draft.folder
-    path = vault.write_note(note, folder=target_folder)
-    note.path = path
-    index.upsert_note(
-        note,
-        chunk_size=config.retrieval.chunk_size,
-        chunk_overlap=config.retrieval.chunk_overlap,
-    )
+    with vault.batched_events():
+        path = vault.write_note(note, folder=target_folder)
+        note.path = path
+        index.upsert_note(
+            note,
+            chunk_size=config.retrieval.chunk_size,
+            chunk_overlap=config.retrieval.chunk_overlap,
+        )
     drafts.delete(draft.id)
 
     raw_info = None

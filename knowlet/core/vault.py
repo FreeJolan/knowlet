@@ -6,7 +6,7 @@ import os
 import secrets
 import shutil
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from knowlet.config import VAULT_MARKER_DIR
@@ -163,6 +163,29 @@ class Vault:
         # (``"claude-code"``), or None when it is the user. Audit events
         # are attributed to it; note_ops stamps agent provenance.
         self.agent = agent
+        # Events held back by ``batched_events`` (None = publish at once).
+        self._pending_events: list[AuditEvent] | None = None
+
+    @contextmanager
+    def batched_events(self) -> Iterator[None]:
+        """Hold audit events until the block ends, then publish them.
+
+        The app refreshes when another process appends an event and reads
+        its file tree from the search index (ADR-0030). A write wrapped
+        here together with its index update is therefore never seen
+        half-done: the event appears only once the index agrees. Events
+        are published even if the block raises (what was written stays
+        audited). Nesting is fine; the outermost block publishes."""
+        if self._pending_events is not None:
+            yield
+            return
+        self._pending_events = []
+        try:
+            yield
+        finally:
+            pending, self._pending_events = self._pending_events, None
+            for event in pending:
+                self._append_event(event)
 
     def _emit(
         self,
@@ -184,16 +207,24 @@ class Vault:
             actor = "llm" if self.agent else "user"
             if self.agent:
                 payload = {**payload, "agent": self.agent}
+        event = AuditEvent(
+            kind=kind,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            actor=actor,  # type: ignore[arg-type]
+            payload=payload,
+        )
+        if self._pending_events is not None:
+            self._pending_events.append(event)
+            return
+        self._append_event(event)
+
+    def _append_event(self, event: AuditEvent) -> None:
+        if self.audit_log is None:
+            return
+        kind, entity_id = event.kind, event.entity_id
         try:
-            self.audit_log.append(
-                AuditEvent(
-                    kind=kind,
-                    entity_type=entity_type,
-                    entity_id=entity_id,
-                    actor=actor,  # type: ignore[arg-type]
-                    payload=payload,
-                )
-            )
+            self.audit_log.append(event)
         except Exception:
             # Audit failure is logged but never raises into the write
             # path. (We deliberately don't import logging at module

@@ -674,3 +674,52 @@ def test_invalid_input_exits_1_everywhere(vault: Vault) -> None:
     assert _err("notes", "mkdir", "../out", "--json", code=1)["code"] == "invalid_input"
     note = _new("x")
     assert _err("notes", "mv", note["id"], ".hidden", "--json", code=1)["code"] == "invalid_input"
+
+
+# ------------------------------------------------------------------ event ordering
+
+
+def _index_state_at_each_event(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, str, bool]]:
+    """Record, for every audit event as it is appended, whether the index
+    already knows that note. The app refreshes when it sees a new event
+    and reads its file tree from the index: an event published before
+    the index update leaves the app showing the old tree."""
+    from knowlet.core.embedding import make_backend
+    from knowlet.core.index import Index
+
+    seen: list[tuple[str, str, bool]] = []
+    real_append = AuditEventStore.append
+
+    def spy(self: AuditEventStore, event: Any) -> Any:
+        if event.entity_type == "note":
+            idx = Index(vault.db_path, make_backend("dummy", "dummy", 32))
+            idx.connect()
+            try:
+                meta = idx.get_note_meta(event.entity_id)
+                in_index = meta is not None and Path(meta["path"]).exists()
+            finally:
+                idx.close()
+            seen.append((event.kind, event.entity_id, in_index))
+        return real_append(self, event)
+
+    monkeypatch.setattr(AuditEventStore, "append", spy)
+    return seen
+
+
+def test_cli_writes_publish_events_after_the_index_is_updated(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _index_state_at_each_event(vault, monkeypatch)
+    note = _new("Ordered", "body")
+    _ok("notes", "update", note["id"], "--append", "more", "--json")
+    _ok("notes", "mv", note["id"], "elsewhere", "--json")
+    deleted = _ok("notes", "delete", note["id"], "--yes", "--json")
+    _ok("notes", "restore", deleted["trash_name"], "--json")
+    by_kind = {kind: present for kind, _id, present in seen}
+    assert by_kind["note.created"] is True
+    assert by_kind["note.updated"] is True
+    assert by_kind["note.moved"] is True
+    assert by_kind["note.deleted"] is False
+    assert by_kind["note.restored"] is True
