@@ -83,6 +83,7 @@ import {
 import { listQuickActions, runQuickAction } from "@/api/client";
 import { QK } from "@/lib/queryClient";
 import { hasShortcutModifier } from "@/lib/shortcuts";
+import { useVaultRevisionWatcher } from "@/lib/vaultRevision";
 import { useTabs } from "@/hooks/useTabs";
 
 /**
@@ -149,6 +150,8 @@ function findNoteByTitle(root: TreeFolder, target: string): TreeNote | null {
 export function AppShell() {
   const { t } = useTranslation();
   const qc = useQueryClient();
+  // ADR-0030 — pick up notes an AI agent wrote through the CLI.
+  useVaultRevisionWatcher();
   // Phase 1 D / D1 — multi-tab basic. The single `selectedNoteId` is
   // now derived from the active tab in `tabsApi`. `setSelectedNoteId`
   // is wrapped in `openNoteInTab` below so every existing call site

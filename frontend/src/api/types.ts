@@ -40,6 +40,14 @@ export interface NoteFull extends NoteSummary {
    *  servers) parse without breaking. */
   frontmatter_status?: "valid" | "auto_filled" | "corrupted";
   frontmatter_corruption?: string | null;
+  /** ADR-0030 — set while text an external agent (Claude Code, Codex…)
+   *  wrote is untouched by the user; cleared by the user's next edit. */
+  origin?: NoteOrigin | null;
+}
+
+export interface NoteOrigin {
+  kind: "ai-drafted" | "ai-revised";
+  agent: string | null;
 }
 
 // ---------- Quick actions (Phase 2 D Slice 2c, ADR-0025) ----------

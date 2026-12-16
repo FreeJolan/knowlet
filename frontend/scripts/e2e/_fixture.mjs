@@ -8,9 +8,9 @@
  * Tests within a file share the server. Group related cases in one file.
  */
 
-import { execSync, spawn } from "node:child_process";
+import { execFileSync, execSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +24,33 @@ const PLATFORM_MODIFIER =
 
 function normalizeShortcutForPlatform(shortcut) {
   return shortcut.replace(/\bMeta\b/g, PLATFORM_MODIFIER);
+}
+
+/** When a test overrides HOME, pin uv's cache / Python dirs to the real
+ *  ones so `uv run` reuses them instead of starting from scratch. */
+function uvDirsFor(extraEnv) {
+  if (!extraEnv.HOME) return {};
+  const realHome = homedir();
+  return {
+    UV_CACHE_DIR: process.env.UV_CACHE_DIR ?? join(realHome, ".cache", "uv"),
+    UV_PYTHON_INSTALL_DIR:
+      process.env.UV_PYTHON_INSTALL_DIR ?? join(realHome, ".local", "share", "uv", "python"),
+  };
+}
+
+/** Run the knowlet CLI against a test vault — what an external agent
+ *  does. Returns the parsed `--json` output; throws on a non-zero exit. */
+export function runKnowletCli(vaultDir, args, { input, env = {} } = {}) {
+  const out = execFileSync(
+    "uv",
+    ["run", "--directory", REPO_ROOT, "knowlet", ...args, "--json"],
+    {
+      env: { ...process.env, ...env, KNOWLET_VAULT: vaultDir },
+      input,
+      encoding: "utf-8",
+    },
+  );
+  return JSON.parse(out);
 }
 
 /** Pick a free TCP port by asking the OS for one. */
@@ -157,10 +184,16 @@ function seedVault(vaultDir, { notes = [], folders = [], language = "en" } = {})
  *   folders?: string[],
  *   language?: "en" | "zh",
  *   headless?: boolean,
+ *   env?: Record<string, string>,
  * }} opts
+ *
+ * `env` adds / overrides backend environment variables (e.g. a fake
+ * HOME for features that write into the user's home directory). uv's
+ * own cache and Python install dirs keep pointing at the real home so
+ * `uv run` does not start from an empty cache.
  */
 export async function setupTestEnv(opts = {}) {
-  const { notes = [], folders = [], language = "en", headless = true } = opts;
+  const { notes = [], folders = [], language = "en", headless = true, env: extraEnv = {} } = opts;
 
   // Make sure dist is built so FastAPI can serve the SPA.
   if (!process.env.SKIP_BUILD) {
@@ -194,7 +227,7 @@ export async function setupTestEnv(opts = {}) {
       String(port),
     ],
     {
-      env: { ...process.env, KNOWLET_VAULT: vaultDir },
+      env: { ...process.env, ...uvDirsFor(extraEnv), ...extraEnv, KNOWLET_VAULT: vaultDir },
       stdio: "pipe",
       detached: true,
     },

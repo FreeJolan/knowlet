@@ -323,8 +323,14 @@ export function FileTree({
     //     the next refetch (2026-05-09 dogfood: "目录树改文件名时
     //     内容区标题没实时刷新"). settled() invalidates both, but
     //     until that fires the per-note cache returns stale data.
-    onMutate: ({ id, title }) => {
+    onMutate: async ({ id, title }) => {
       startBusy();
+      // A refetch already in flight (the vault-change poller, another
+      // view) would land after this patch and put the old title back.
+      await Promise.all([
+        qc.cancelQueries({ queryKey: QK.tree }),
+        qc.cancelQueries({ queryKey: QK.note(id) }),
+      ]);
       const previousTree = qc.getQueryData<TreeFolder>(QK.tree);
       if (previousTree) {
         qc.setQueryData<TreeFolder>(
@@ -358,8 +364,9 @@ export function FileTree({
   const renameFolderM = useMutation({
     mutationFn: ({ path, newName }: { path: string; newName: string }) =>
       renameFolder(path, newName),
-    onMutate: ({ path, newName }) => {
+    onMutate: async ({ path, newName }) => {
       startBusy();
+      await qc.cancelQueries({ queryKey: QK.tree });
       const previous = qc.getQueryData<TreeFolder>(QK.tree);
       if (previous) {
         qc.setQueryData<TreeFolder>(

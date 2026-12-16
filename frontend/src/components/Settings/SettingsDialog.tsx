@@ -12,6 +12,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  Bot,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -54,6 +55,7 @@ import {
   type SyncModeResponse,
   updateLLMConfig,
 } from "@/api/client";
+import { AgentAccessPanel } from "./AgentAccessPanel";
 import {
   DesktopUpdateSettingsPanel,
   type DesktopUpdater,
@@ -113,6 +115,7 @@ export function SettingsDialog({
     | "appearance"
     | "ai"
     | "sync"
+    | "agents"
     | "vault"
     | "desktop"
     | "advanced";
@@ -121,6 +124,7 @@ export function SettingsDialog({
     { key: "appearance", label: t("settings.tabs.appearance"), icon: Sun },
     { key: "ai", label: t("settings.tabs.ai"), icon: Zap },
     { key: "sync", label: t("settings.tabs.sync"), icon: Cloud },
+    { key: "agents", label: t("settings.tabs.agents"), icon: Bot },
     { key: "vault", label: t("settings.tabs.vault"), icon: Download },
     { key: "desktop", label: t("settings.tabs.desktop"), icon: Computer },
     // Power-user trace / diagnostics; intentionally last per VS Code-style
@@ -225,6 +229,8 @@ export function SettingsDialog({
                 </div>
               </>
             )}
+
+            {activeTab === "agents" && <AgentAccessPanel />}
 
             {activeTab === "vault" && <VaultPortabilityPanel />}
 
