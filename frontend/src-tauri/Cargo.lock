@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "knowlet-desktop"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "log",
  "objc2",
