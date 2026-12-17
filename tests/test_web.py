@@ -354,6 +354,30 @@ def test_root_serves_index_html(tmp_path: Path, monkeypatch):
     assert "knowlet" in r.text.lower()
 
 
+def test_ui_entry_files_are_revalidated_on_every_load(tmp_path: Path, monkeypatch):
+    """The desktop app reopens the same loopback URL after an update. With
+    no Cache-Control, WebKit treats index.html as fresh for a tenth of its
+    age and keeps showing the previous version's UI, since that index.html
+    points at the previous hashed bundle. Hashed bundles may stay cached."""
+    v, cfg = _ready_vault(tmp_path)
+    dist = tmp_path / "frontend-dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>knowlet</title>", encoding="utf-8")
+    (dist / "favicon.svg").write_text("<svg/>", encoding="utf-8")
+    (dist / "assets" / "index-AbC123.js").write_text("export {}", encoding="utf-8")
+    monkeypatch.setenv("KNOWLET_FRONTEND_DIST", str(dist))
+    client = TestClient(create_app(v, cfg))
+
+    for path in ("/", "/?v=0.0.30", "/some/deep/link", "/favicon.svg"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        assert r.headers.get("cache-control") == "no-cache", path
+
+    bundle = client.get("/assets/index-AbC123.js")
+    assert bundle.status_code == 200
+    assert "no-cache" not in bundle.headers.get("cache-control", "")
+
+
 # ------------------------------------------------------- SSE streaming
 
 

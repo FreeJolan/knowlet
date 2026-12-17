@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.0.30] - 2026-12-17
+
+Desktop
+
+- After an update, the app now shows the new version right away. Before,
+  it could keep showing the previous version's screens for a few hours
+  after updating, so new features such as Settings → Agents were missing
+  until it was restarted later.
+- Settings → Agents opens immediately. Checking whether your terminal can
+  find the `knowlet` command no longer holds up the page or the install
+  buttons; the hint appears when the check finishes.
+
 ## [0.0.29] - 2026-12-16
 
 Use your knowledge base from Claude Code, Codex, Antigravity and other AI
