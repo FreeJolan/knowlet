@@ -42,4 +42,5 @@ export const QK = {
   favorites: ["favorites"] as const,
   llmConfig: ["llm-config"] as const,
   agentAccess: ["agent-access"] as const,
+  agentCliPath: ["agent-access", "cli-path"] as const,
 };

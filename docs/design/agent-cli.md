@@ -68,6 +68,7 @@ P11 安装 Skill — `agent install [--target]`、`agent status`、`agent uninst
 ```
 P12 一键安装命令 — 设置 → Agent 接入 → 安装 knowlet 命令
     分支:~/.local/bin 不在 PATH → 显示怎么加;卸载
+    PATH 检查要跑用户的登录 shell(实测可达 7 s),单独请求,不挡状态和按钮
     ☑ implemented   ☑ tested   ✓ dogfooded
 P13 一键安装 Skill — 同一页,按 Agent 安装 / 卸载,显示是否过期
     分支:卸载;App 升级后 Skill 版本落后 → 提示更新
@@ -95,11 +96,11 @@ P7  tests/test_agent_cli.py:389, :396, :412, :427, :626, :673
 P8  tests/test_agent_cli.py:439, :462
 P9  tests/test_agent_cli.py:472, :482, :662
 P10 tests/test_agent_cli.py:495, :635
-P11 tests/test_agent_access.py:47, :58, :80, :89, :295
-P12 tests/test_agent_access.py:115, :143, :152, :261, :286
-    frontend/scripts/e2e/agent-access.mjs:227, :262, :295
+P11 tests/test_agent_access.py:47, :58, :80, :89, :329
+P12 tests/test_agent_access.py:115, :143, :152, :261, :286, :320
+    frontend/scripts/e2e/agent-access.mjs:232, :278, :311
 P13 tests/test_agent_access.py:261
-    frontend/scripts/e2e/agent-access.mjs:247, :273
+    frontend/scripts/e2e/agent-access.mjs:263, :289
 P14 tests/test_agent_access.py:201, :214, :230
     frontend/scripts/e2e/agent-access.mjs:82, :120, :148
 P15 tests/test_agent_access.py:239

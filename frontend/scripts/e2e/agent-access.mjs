@@ -238,6 +238,12 @@ chmodSync(fakeCli, 0o755);
       assert(probe.bg !== "rgba(0, 0, 0, 0)", `settings dialog is transparent: ${probe.bg}`);
       const state = page.locator('[data-testid="agent-cli-state"]');
       assert(((await state.textContent()) ?? "").includes("Not installed"), "starts uninstalled");
+      // The PATH check runs the user's login shell (seconds with heavy rc
+      // files). Hold it: the install must still show as done right away.
+      const heldPathChecks = [];
+      await page.route("**/api/agent-access/cli/path", (route) => {
+        heldPathChecks.push(route);
+      });
       await page.locator('[data-testid="agent-cli-install"]').click();
       await waitFor(
         async () => ((await state.textContent()) ?? "").includes(shim),
@@ -245,8 +251,13 @@ chmodSync(fakeCli, 0o755);
         5000,
       );
       assert(existsSync(shim), "shim written to the fake HOME");
+      await waitFor(async () => heldPathChecks.length > 0, "PATH check requested", 5000);
+      const notOnPath = page.locator('[data-testid="agent-cli-not-on-path"]');
+      assert(!(await notOnPath.isVisible()), "no PATH verdict before the check answers");
+      for (const route of heldPathChecks) await route.continue();
+      await page.unroute("**/api/agent-access/cli/path");
       // The fake HOME's login shell has no ~/.local/bin on PATH.
-      await page.locator('[data-testid="agent-cli-not-on-path"]').waitFor({ state: "visible" });
+      await notOnPath.waitFor({ state: "visible" });
     });
 
     await runTest("P13: install, then uninstall the skill for Claude Code", async () => {

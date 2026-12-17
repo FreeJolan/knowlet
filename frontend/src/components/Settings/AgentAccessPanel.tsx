@@ -15,6 +15,7 @@ import {
   type AgentAccessStatus,
   type AgentSkillTarget,
   getAgentAccess,
+  getAgentCliPath,
   installAgentCli,
   installAgentSkill,
   uninstallAgentCli,
@@ -112,12 +113,24 @@ export function AgentAccessPanel(): React.ReactNode {
   const act = useMutation({
     mutationFn: (fn: () => Promise<AgentAccessStatus>) => fn(),
     onMutate: () => setError(null),
-    onSuccess: (data) => qc.setQueryData(QK.agentAccess, data),
+    onSuccess: (data) => {
+      qc.setQueryData(QK.agentAccess, data);
+      void qc.invalidateQueries({ queryKey: QK.agentCliPath });
+    },
     onError: (e) => setError(apiErrorDetail(e, String(e))),
   });
 
   const data = q.data;
   const cli = data?.cli;
+  const ours = Boolean(cli?.installed && cli.managed);
+  // Only worth the login-shell round trip once our command is installed.
+  const pathQ = useQuery({
+    queryKey: QK.agentCliPath,
+    queryFn: getAgentCliPath,
+    staleTime: 0,
+    enabled: ours,
+  });
+  const path = ours ? pathQ.data : undefined;
   const anySkill = data?.skill_targets.some((s) => s.installed && s.managed) ?? false;
 
   return (
@@ -204,7 +217,7 @@ export function AgentAccessPanel(): React.ReactNode {
             {cli.installed && cli.managed && !cli.points_to_current && cli.available && (
               <Warning testId="agent-cli-outdated">{t("agentAccess.cli.outdated")}</Warning>
             )}
-            {cli.installed && cli.managed && cli.on_path === false && (
+            {ours && path?.on_path === false && (
               <Warning testId="agent-cli-not-on-path">
                 <div className="mb-1.5">
                   {t("agentAccess.cli.notOnPath", { dir: cli.bin_dir })}
@@ -212,9 +225,9 @@ export function AgentAccessPanel(): React.ReactNode {
                 <CopyLine text={PATH_FIX} testId="agent-cli-path-fix" />
               </Warning>
             )}
-            {cli.installed && cli.managed && cli.shadowed_by && (
+            {ours && path?.shadowed_by && (
               <Warning testId="agent-cli-shadowed">
-                {t("agentAccess.cli.shadowed", { path: cli.shadowed_by })}
+                {t("agentAccess.cli.shadowed", { path: path.shadowed_by })}
               </Warning>
             )}
           </div>

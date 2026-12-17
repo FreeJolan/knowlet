@@ -283,6 +283,40 @@ def test_web_agent_access_status_and_skill_install(
     assert client.post("/api/agent-access/skills/nope/install").status_code == 404
 
 
+def test_web_agent_access_answers_without_waiting_for_the_login_shell(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asking the user's login shell for its PATH takes seconds with heavy rc
+    files (7 s measured on a real machine). The panel's status and the
+    install buttons must not wait for it; the PATH hint has its own call."""
+    exe = _fake_cli(tmp_path)
+    monkeypatch.setenv("KNOWLET_DESKTOP_CLI_PATH", str(exe))
+    probes: list[int] = []
+
+    def slow_shell_path() -> list[str]:
+        probes.append(1)
+        return ["/usr/bin", "/bin"]
+
+    monkeypatch.setattr(agent_access, "login_shell_path", slow_shell_path)
+    client, _v, _cfg = _web(tmp_path)
+
+    assert client.get("/api/agent-access").json()["cli"]["installed"] is False
+    assert client.post("/api/agent-access/cli/install").json()["cli"]["installed"] is True
+    assert client.post("/api/agent-access/skills/claude-code/install").status_code == 200
+    assert probes == []
+
+    path = client.get("/api/agent-access/cli/path").json()
+    assert path == {"on_path": False, "shadowed_by": None}
+    assert probes == [1]
+
+    bin_dir = home / ".local" / "bin"
+    monkeypatch.setattr(agent_access, "login_shell_path", lambda: [str(bin_dir), "/bin"])
+    assert client.get("/api/agent-access/cli/path").json() == {
+        "on_path": True,
+        "shadowed_by": None,
+    }
+
+
 def test_web_cli_install_unavailable_outside_desktop(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

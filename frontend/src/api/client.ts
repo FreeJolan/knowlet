@@ -99,6 +99,11 @@ export interface AgentCliStatus {
   managed: boolean;
   target: string | null;
   points_to_current: boolean;
+}
+
+/** What the user's terminal finds. Slow (runs their login shell), so it
+ * comes from its own call rather than with the rest of the status. */
+export interface AgentCliPathStatus {
   /** Whether bin_dir is on the PATH of the user's login shell (null = unknown). */
   on_path: boolean | null;
   /** Another `knowlet` earlier on the PATH, if any. */
@@ -123,6 +128,9 @@ export interface AgentAccessStatus {
 
 export const getAgentAccess = (): Promise<AgentAccessStatus> =>
   request("GET", "/api/agent-access");
+
+export const getAgentCliPath = (): Promise<AgentCliPathStatus> =>
+  request("GET", "/api/agent-access/cli/path");
 
 export const installAgentCli = (): Promise<AgentAccessStatus> =>
   request("POST", "/api/agent-access/cli/install");

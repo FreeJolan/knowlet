@@ -3789,10 +3789,10 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
         return {"revision": f"{notes}:{vault.drafts_revision()}"}
 
     def _agent_access_status() -> dict[str, Any]:
+        # No PATH check here: it asks the user's login shell, which takes
+        # seconds with heavy rc files. GET /api/agent-access/cli/path does it.
         exe = agent_access.desktop_cli_path()
-        shim = agent_access.cli_shim_status(
-            agent_access.default_bin_dir(), executable=exe, check_path=True
-        )
+        shim = agent_access.cli_shim_status(agent_access.default_bin_dir(), executable=exe)
         return {
             "cli": {**shim.to_dict(), "available": exe is not None},
             "skill_targets": [t.to_dict() for t in agent_access.skill_status()],
@@ -3807,6 +3807,13 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
     @app.get("/api/agent-access")
     def get_agent_access() -> dict[str, Any]:
         return _agent_access_status()
+
+    @app.get("/api/agent-access/cli/path")
+    def get_agent_cli_path() -> dict[str, Any]:
+        """Whether the user's terminal finds the installed command. Slow:
+        runs their interactive login shell (cached briefly)."""
+        shim = agent_access.cli_shim_status(agent_access.default_bin_dir(), check_path=True)
+        return {"on_path": shim.on_path, "shadowed_by": shim.shadowed_by}
 
     @app.post("/api/agent-access/cli/install")
     def install_agent_cli() -> dict[str, Any]:
@@ -7824,9 +7831,15 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
                 name="assets",
             )
 
+        # Files outside `assets/` keep their names across builds, and the
+        # desktop app reopens the same loopback URL after an update. Make the
+        # webview revalidate them on every load; otherwise WebKit's heuristic
+        # cache keeps serving the previous version's index.html for hours.
+        no_cache = {"Cache-Control": "no-cache"}
+
         @app.get("/")
         def index() -> FileResponse:
-            return FileResponse(dist_dir / "index.html")
+            return FileResponse(dist_dir / "index.html", headers=no_cache)
 
         # SPA fallback. Anything that isn't /api/* / /assets/* / /files/*
         # gets index.html and lets React Router (Phase 1 B+) handle it.
@@ -7843,8 +7856,8 @@ def create_app(vault: Vault, config: KnowletConfig) -> FastAPI:
             # only serve files that resolve inside dist.
             candidate = (dist_root / full_path).resolve()
             if candidate.is_relative_to(dist_root) and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(dist_root / "index.html")
+                return FileResponse(candidate, headers=no_cache)
+            return FileResponse(dist_root / "index.html", headers=no_cache)
 
     return app
 

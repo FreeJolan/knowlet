@@ -1170,7 +1170,20 @@ fn show_vault_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(
     )
 }
 
-fn open_main_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+/// The page URL for a backend at `backend_url`. The backend keeps its port
+/// across launches, and versions up to 0.0.29 let WebKit cache index.html
+/// for hours; a per-version URL never hits such an entry, so an update
+/// always shows its own UI.
+fn main_window_url(backend_url: &str) -> String {
+    format!(
+        "{}/?v={}",
+        backend_url.trim_end_matches('/'),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn open_main_window(app: &tauri::AppHandle, backend_url: &str) -> Result<(), String> {
+    let url = main_window_url(backend_url);
     if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
         window
             .navigate(url.parse().map_err(|err| format!("{err}"))?)
@@ -1796,6 +1809,37 @@ mod tests {
 
         assert!(source.contains(".skip_initial_state(WINDOW_MAIN)"));
         assert!(source.contains(".skip_initial_state(WINDOW_VAULT_LAUNCHER)"));
+    }
+
+    #[test]
+    fn main_window_url_changes_with_the_app_version() {
+        // The backend keeps its port across launches, so after an update the
+        // window would reopen the URL WebKit cached the previous version's
+        // index.html under and show the old UI. Versioning the URL makes
+        // that cache entry unreachable.
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let url = super::main_window_url("http://127.0.0.1:50970");
+        assert_eq!(
+            url,
+            format!("http://127.0.0.1:50970/?v={}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(super::main_window_url("http://127.0.0.1:50970/"), url);
+
+        // The page must keep its IPC access under the versioned URL.
+        let parsed: tauri::Url = url.parse().unwrap();
+        let capabilities = desktop_capabilities();
+        let loopback: Vec<&str> = capabilities
+            .iter()
+            .flat_map(|capability| json_strings(&capability["remote"]["urls"]))
+            .filter(|pattern| pattern.contains("127.0.0.1"))
+            .collect();
+        assert!(!loopback.is_empty());
+        for pattern in loopback {
+            let compiled = RemoteUrlPattern::from_str(pattern).unwrap();
+            assert!(compiled.test(&parsed), "{pattern} rejects {url}");
+        }
     }
 
     #[test]

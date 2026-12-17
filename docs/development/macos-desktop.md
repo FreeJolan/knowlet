@@ -65,6 +65,11 @@ PyInstaller backend sidecars for both Apple Silicon and Intel Macs.
   - The desktop shell picks a loopback port.
   - It starts the bundled backend sidecar on `127.0.0.1`.
   - It waits for `GET /api/health` to return HTTP 200 before opening the window.
+  - The port is kept per install, so the page origin (and its localStorage)
+    stays the same across launches and updates. The window therefore opens
+    `/?v=<app version>`, and the backend sends `Cache-Control: no-cache` for
+    `index.html` and other unhashed files: otherwise WebKit's heuristic cache
+    keeps showing the previous version's UI for hours after an update.
   - It kills the backend process when the desktop app exits.
   - Backend stdout/stderr are written to `<vault>/.knowlet/desktop-backend.log`.
     The file is truncated for each launch so startup diagnostics only show the
